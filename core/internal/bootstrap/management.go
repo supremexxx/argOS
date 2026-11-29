@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"github.com/supremexxx/argOS/core/internal/identity"
 	"github.com/supremexxx/argOS/core/internal/platform"
@@ -25,6 +26,14 @@ func ManagementHandlerWithMFA(db *sql.DB, engine string, key []byte) (http.Handl
 
 // ManagementHandlerWithSessions enables browser login only for a configured HTTPS origin.
 func ManagementHandlerWithSessions(db *sql.DB, engine string, key []byte, origin string) (http.Handler, error) {
+	return ManagementHandlerWithCursorKey(db, engine, key, origin, nil)
+}
+
+// ManagementHandlerWithCursorKey permits stable cursors across restarts and replicas.
+func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origin string, cursorKey []byte) (http.Handler, error) {
+	if len(cursorKey) != 0 && len(cursorKey) != 32 {
+		return nil, platform.Validation
+	}
 	if origin != "" {
 		u, err := url.Parse(origin)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
@@ -54,10 +63,35 @@ func ManagementHandlerWithSessions(db *sql.DB, engine string, key []byte, origin
 		return nil, err
 	}
 	jobEndpoint := transport.JobsHandler{Auth: auth, Jobs: jobStore}
+	eventEndpoint := transport.EventHandler{Auth: auth, Events: access}
+	issueEndpoint := transport.IssueHandler{Auth: auth, Issues: access}
+	if len(cursorKey) == 0 {
+		cursorKey = make([]byte, 32)
+		if _, err = rand.Read(cursorKey); err != nil {
+			return nil, platform.Unavailable
+		}
+	}
+	eventStore, err := sqlstore.New(db, platform.SystemClock{}, cursorKey)
+	if err != nil {
+		return nil, err
+	}
+	listEndpoint := transport.EventListHandler{Auth: auth, Access: access, Events: eventStore}
 	mux.HandleFunc("/api/v1/projects/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		if len(parts) > 4 && parts[4] == "jobs" {
 			jobEndpoint.ServeHTTP(w, r)
+			return
+		}
+		if len(parts) == 5 && parts[4] == "events" {
+			listEndpoint.ServeHTTP(w, r)
+			return
+		}
+		if len(parts) == 6 && parts[4] == "events" {
+			eventEndpoint.ServeHTTP(w, r)
+			return
+		}
+		if len(parts) == 6 && parts[4] == "issues" {
+			issueEndpoint.ServeHTTP(w, r)
 			return
 		}
 		endpoint.ServeHTTP(w, r)

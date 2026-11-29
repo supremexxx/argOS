@@ -88,7 +88,14 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 			return errors.New("invalid ARGOS_MFA_KEY")
 		}
 	}
-	handler, err := bootstrap.ManagementHandlerWithSessions(db, *engine, mfaKey, getenv("ARGOS_MANAGEMENT_ORIGIN"))
+	var cursorKey []byte
+	if encoded := getenv("ARGOS_CURSOR_KEY"); encoded != "" {
+		cursorKey, err = base64.RawStdEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(cursorKey) != 32 {
+			return errors.New("invalid ARGOS_CURSOR_KEY")
+		}
+	}
+	handler, err := bootstrap.ManagementHandlerWithCursorKey(db, *engine, mfaKey, getenv("ARGOS_MANAGEMENT_ORIGIN"), cursorKey)
 	if err != nil {
 		return err
 	}

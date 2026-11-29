@@ -146,6 +146,28 @@ func TestBrowserPasswordLogin(t *testing.T) {
 			if res.StatusCode != 200 || !bytes.Contains(data, []byte(`"issue_id"`)) {
 				t.Fatal("session access", res.StatusCode, string(data))
 			}
+			var issueID string
+			if err = db.QueryRow("SELECT issue_id FROM issue_occurrences WHERE project_id=$1 AND event_id=$2", project("alpha"), key("browser-source")).Scan(&issueID); err != nil {
+				t.Fatal(err)
+			}
+			issuePath := fmt.Sprintf("/api/v1/projects/%s/issues/%s", project("alpha"), issueID)
+			res = request("GET", issuePath, "", "", "", cookie)
+			res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Fatal("browser issue access", res.StatusCode)
+			}
+			listPath := fmt.Sprintf("/api/v1/projects/%s/events", project("alpha"))
+			res = request("GET", listPath, "", "", "", cookie)
+			res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Fatal("browser event list", res.StatusCode)
+			}
+			eventPath := fmt.Sprintf("/api/v1/projects/%s/events/%s", project("alpha"), key("browser-source"))
+			res = request("GET", eventPath, "", "", "", cookie)
+			res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Fatal("browser event access", res.StatusCode)
+			}
 			m.ok("INSERT INTO jobs(project_id,job_id,job_type,idempotency_key,state,fencing_token,next_attempt_at) VALUES($1,$2,'test','browser-cancel','pending',0,0)", project("alpha"), key("browser-cancel"))
 			jobPath := fmt.Sprintf("/api/v1/projects/%s/jobs/%s/cancel", project("alpha"), key("browser-cancel"))
 			res = request("POST", jobPath, "", origin, "", cookie)
@@ -165,6 +187,13 @@ func TestBrowserPasswordLogin(t *testing.T) {
 			res.Body.Close()
 			if res.StatusCode != 404 {
 				t.Fatal("expired MFA", res.StatusCode)
+			}
+			for _, protected := range []string{eventPath, issuePath, listPath} {
+				res = request("GET", protected, "", "", "", cookie)
+				res.Body.Close()
+				if res.StatusCode != 404 {
+					t.Fatal("expired MFA resource", protected, res.StatusCode)
+				}
 			}
 			mfaPath := "/api/v1/session/mfa"
 			code := testOTP(secret, time.Now().Unix()/30)
@@ -195,6 +224,13 @@ func TestBrowserPasswordLogin(t *testing.T) {
 			if res.StatusCode != 200 {
 				t.Fatal("renewed session", res.StatusCode)
 			}
+			for _, protected := range []string{eventPath, issuePath, listPath} {
+				res = request("GET", protected, "", "", "", cookie)
+				res.Body.Close()
+				if res.StatusCode != 200 {
+					t.Fatal("renewed MFA resource", protected, res.StatusCode)
+				}
+			}
 			res = request("POST", "/api/v1/session/logout", "", origin, "", cookie)
 			res.Body.Close()
 			if res.StatusCode == 204 {
@@ -214,6 +250,13 @@ func TestBrowserPasswordLogin(t *testing.T) {
 			res.Body.Close()
 			if res.StatusCode != 401 {
 				t.Fatal("logout did not revoke", res.StatusCode)
+			}
+			for _, protected := range []string{eventPath, issuePath, listPath} {
+				res = request("GET", protected, "", "", "", cookie)
+				res.Body.Close()
+				if res.StatusCode != 401 {
+					t.Fatal("logout resource", protected, res.StatusCode)
+				}
 			}
 			// A password reset invalidates a live browser session.
 			m.ok("UPDATE mfa_totp SET last_step=-1 WHERE org_id=$1 AND user_id=$2", org, user)

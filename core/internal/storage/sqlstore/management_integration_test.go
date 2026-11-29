@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -87,6 +88,101 @@ func TestManagementServerAccess(t *testing.T) {
 				}
 				return resp.StatusCode, string(body)
 			}
+			listPath := fmt.Sprintf("/api/v1/projects/%s/events", project("alpha"))
+			code, listing := get(bearer, listPath+"?limit=1")
+			var page struct {
+				Events []json.RawMessage `json:"events"`
+				Next   string            `json:"next_cursor"`
+			}
+			if code != 200 || json.Unmarshal([]byte(listing), &page) != nil || len(page.Events) != 1 || page.Next == "" {
+				t.Fatal("event list", code, listing)
+			}
+			if code, body := get(bearer, listPath+"?limit=1&cursor="+page.Next); code != 200 || json.Unmarshal([]byte(body), &page) != nil || len(page.Events) != 1 {
+				t.Fatal("event list next", code, body)
+			}
+			cursorKey := bytes.Repeat([]byte{77}, 32)
+			firstReplica, err := bootstrap.ManagementHandlerWithCursorKey(db, engine, nil, "", cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			secondReplica, err := bootstrap.ManagementHandlerWithCursorKey(db, engine, nil, "", cursorKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			callReplica := func(handler http.Handler, target string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest("GET", target, nil)
+				req.Header.Set("Authorization", "Bearer "+bearer)
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, req)
+				return recorder
+			}
+			first := callReplica(firstReplica, listPath+"?limit=1")
+			var replicaPage struct {
+				Next string `json:"next_cursor"`
+			}
+			if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &replicaPage) != nil || replicaPage.Next == "" {
+				t.Fatal("first replica", first.Code, first.Body.String())
+			}
+			second := callReplica(secondReplica, listPath+"?limit=1&cursor="+replicaPage.Next)
+			if second.Code != 200 {
+				t.Fatal("cross-replica cursor", second.Code, second.Body.String())
+			}
+			thirdReplica, err := bootstrap.ManagementHandlerWithCursorKey(db, engine, nil, "", bytes.Repeat([]byte{78}, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := callReplica(thirdReplica, listPath+"?cursor="+replicaPage.Next); result.Code != 400 {
+				t.Fatal("foreign cursor key", result.Code)
+			}
+			if code, _ := get(bearer, listPath+"?cursor=tampered"); code != 400 {
+				t.Fatal("event cursor tampering", code)
+			}
+			if code, _ := get(bearer, listPath+"?limit=101"); code != 400 {
+				t.Fatal("event list limit", code)
+			}
+			if code, _ := get("", listPath); code != 401 {
+				t.Fatal("event list anonymous", code)
+			}
+			if code, _ := get(bearer, fmt.Sprintf("/api/v1/projects/%s/events", project("beta"))); code != 404 {
+				t.Fatal("event list cross project", code)
+			}
+			// An authorized empty project must not be mistaken for a denied one.
+			betaSecret := bytes.Repeat([]byte{44}, 32)
+			betaDigest := sha256.Sum256(betaSecret)
+			m.ok("INSERT INTO grants(org_id,project_id,user_id,role_id,permission) VALUES($1,$2,$3,$4,'events.read')", key("org"), project("beta"), key("user"), key("reader"))
+			m.ok("INSERT INTO credentials(org_id,credential_id,project_id,user_id,kind,fingerprint,expires_at) VALUES($1,$2,$3,$4,'token',$5,$6)", key("org"), key("beta-credential"), project("beta"), key("user"), betaDigest[:], time.Now().Add(time.Hour).UnixMicro())
+			m.ok("INSERT INTO token_permissions(org_id,credential_id,permission) VALUES($1,$2,'events.read')", key("org"), key("beta-credential"))
+			betaToken := "argos_" + base64.RawURLEncoding.EncodeToString(betaSecret)
+			if code, body := get(betaToken, fmt.Sprintf("/api/v1/projects/%s/events", project("beta"))); code != 200 || !bytes.Contains([]byte(body), []byte(`"events":[]`)) {
+				t.Fatal("empty project", code, body)
+			}
+			var issueID string
+			if err = db.QueryRow("SELECT issue_id FROM issue_occurrences WHERE project_id=$1 AND event_id=$2", project("alpha"), key("secured-source")).Scan(&issueID); err != nil {
+				t.Fatal(err)
+			}
+			issuePath := fmt.Sprintf("/api/v1/projects/%s/issues/%s", project("alpha"), issueID)
+			if code, body := get(bearer, issuePath); code != 200 || !bytes.Contains([]byte(body), []byte(issueID)) {
+				t.Fatal("issue read", code, body)
+			}
+			if code, _ := get("", issuePath); code != 401 {
+				t.Fatal("issue anonymous", code)
+			}
+			if code, _ := get(bearer, fmt.Sprintf("/api/v1/projects/%s/issues/%s", project("beta"), issueID)); code != 404 {
+				t.Fatal("issue cross project", code)
+			}
+			eventPath := fmt.Sprintf("/api/v1/projects/%s/events/%s", project("alpha"), key("secured-source"))
+			if code, body := get(bearer, eventPath); code != 200 || !bytes.Contains([]byte(body), []byte(`"event_type":"error.exception"`)) {
+				t.Fatal("event read", code, body)
+			}
+			if code, _ := get("", eventPath); code != 401 {
+				t.Fatal("event anonymous", code)
+			}
+			if code, _ := get(bearer, fmt.Sprintf("/api/v1/projects/%s/events/%s", project("beta"), key("secured-source"))); code != 404 {
+				t.Fatal("event cross project", code)
+			}
+			if code, _ := get(bearer, fmt.Sprintf("/api/v1/projects/%s/events/%s", project("alpha"), key("missing"))); code != 404 {
+				t.Fatal("missing event", code)
+			}
 			if code, body := get(bearer, path); code != 200 || !bytes.Contains([]byte(body), []byte(`"issue_id"`)) {
 				t.Fatal(code, body)
 			}
@@ -101,6 +197,12 @@ func TestManagementServerAccess(t *testing.T) {
 				t.Fatal("cross project", code)
 			}
 			m.ok("DELETE FROM token_permissions WHERE org_id=$1 AND credential_id=$2 AND permission='issues.read'", key("org"), key("credential"))
+			if code, _ := get(bearer, issuePath); code != 404 {
+				t.Fatal("issue token scope", code)
+			}
+			if code, _ := get(bearer, eventPath); code != 200 {
+				t.Fatal("event independent scope", code)
+			}
 			if code, body := get(bearer, path); code != 200 || !bytes.Contains([]byte(body), []byte(`"suggestions":[]`)) {
 				t.Fatal("token scope", code, body)
 			}
@@ -108,11 +210,20 @@ func TestManagementServerAccess(t *testing.T) {
 			if code, _ := get(bearer, path); code != 404 {
 				t.Fatal("token source permission", code)
 			}
+			if code, _ := get(bearer, eventPath); code != 404 {
+				t.Fatal("event token scope", code)
+			}
+			if code, _ := get(bearer, listPath); code != 404 {
+				t.Fatal("event list token scope", code)
+			}
 			m.ok("INSERT INTO token_permissions(org_id,credential_id,permission) VALUES($1,$2,'events.read')", key("org"), key("credential"))
 			m.ok("INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,'test','revoke','success','grant',1)", key("org"), key("revoke-audit"))
 			m.ok("UPDATE grants SET revoked_audit_id=$1 WHERE project_id=$2 AND user_id=$3 AND permission='events.read'", key("revoke-audit"), project("alpha"), key("user"))
 			if code, _ := get(bearer, path); code != 404 {
 				t.Fatal("revoked grant", code)
+			}
+			if code, _ := get(bearer, eventPath); code != 404 {
+				t.Fatal("event revoked grant", code)
 			}
 			m.ok("UPDATE credentials SET expires_at=$1 WHERE org_id=$2 AND credential_id=$3", time.Now().Add(-time.Second).UnixMicro(), key("org"), key("credential"))
 			if code, _ := get(bearer, path); code != 401 {

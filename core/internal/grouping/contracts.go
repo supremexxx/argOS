@@ -39,3 +39,10 @@ func Reconcile(old *Association, next Association) (Association, bool, error) {
 type Service interface {
 	Associate(context.Context, Occurrence) (Association, error)
 }
+
+// Issue is the project-scoped incident metadata returned after authorization.
+type Issue struct {
+	ID        string `json:"issue_id"`
+	Status    string `json:"status"`
+	UpdatedAt int64  `json:"updated_at"`
+}
