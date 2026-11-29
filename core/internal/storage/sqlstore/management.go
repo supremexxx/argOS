@@ -75,13 +75,37 @@ func (a *ManagementAccess) Check(ctx context.Context, principal identity.Princip
 	default:
 		return platform.Forbidden
 	}
-	var found int
-	err := a.db.QueryRowContext(ctx, `SELECT 1 FROM credentials c JOIN token_permissions tp ON tp.org_id=c.org_id AND tp.credential_id=c.credential_id JOIN grants g ON g.org_id=c.org_id AND g.user_id=c.user_id AND g.project_id=c.project_id AND g.permission=tp.permission JOIN memberships m ON m.org_id=g.org_id AND m.user_id=g.user_id WHERE c.org_id=$1 AND c.credential_id=$2 AND c.user_id=$3 AND c.project_id=$4 AND c.kind='token' AND c.revoked_at IS NULL AND c.expires_at>$5 AND tp.permission=$6 AND g.revoked_audit_id IS NULL AND EXISTS (SELECT 1 FROM `+resourceTable+` r WHERE r.project_id=c.project_id AND r.`+resourceID+`=$7) LIMIT 1`, member.OrganizationID, member.CredentialID, member.UserID, resource.Project, a.now().UTC().UnixMicro(), permission, resource.ID).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return platform.Forbidden
-	}
+	// A member with any administrative grant in the organization must have MFA, even
+	// if a second, less-privileged role also grants this read.
+	query := `SELECT r.name, EXISTS (SELECT 1 FROM grants ga JOIN roles ra ON ra.org_id=ga.org_id AND ra.role_id=ga.role_id WHERE ga.org_id=c.org_id AND ga.user_id=c.user_id AND ga.revoked_audit_id IS NULL AND lower(ra.name) NOT IN ('viewer','reader','developer')), EXISTS (SELECT 1 FROM mfa_evidence me WHERE me.org_id=c.org_id AND me.credential_id=c.credential_id AND me.verified_until>$1) FROM credentials c JOIN token_permissions tp ON tp.org_id=c.org_id AND tp.credential_id=c.credential_id JOIN grants g ON g.org_id=c.org_id AND g.user_id=c.user_id AND g.project_id=c.project_id AND g.permission=tp.permission JOIN roles r ON r.org_id=g.org_id AND r.role_id=g.role_id JOIN memberships m ON m.org_id=g.org_id AND m.user_id=g.user_id WHERE c.org_id=$2 AND c.credential_id=$3 AND c.user_id=$4 AND c.project_id=$5 AND c.kind='token' AND c.revoked_at IS NULL AND c.expires_at>$1 AND tp.permission=$6 AND g.revoked_audit_id IS NULL AND EXISTS (SELECT 1 FROM ` + resourceTable + ` item WHERE item.project_id=c.project_id AND item.` + resourceID + `=$7)`
+	rows, err := a.db.QueryContext(ctx, query, a.now().UTC().UnixMicro(), member.OrganizationID, member.CredentialID, member.UserID, resource.Project, permission, resource.ID)
 	if err != nil {
 		return dbError(ctx, err)
 	}
-	return nil
+	defer rows.Close()
+	for rows.Next() {
+		var roleName string
+		var required, verified bool
+		if err = rows.Scan(&roleName, &required, &verified); err != nil {
+			return dbError(ctx, err)
+		}
+		role := authorization.Role(strings.ToLower(roleName))
+		switch role {
+		case authorization.OrganizationOwner, authorization.ProjectAdmin, authorization.Developer, authorization.Viewer, authorization.InstanceAdmin:
+		case "owner":
+			role = authorization.OrganizationOwner
+		case "reader":
+			role = authorization.Viewer
+		default:
+			continue
+		}
+		_, err = authorization.Evaluate(ctx, authorization.Request{Authenticated: true, Active: true, Role: role, PrincipalOrganization: member.OrganizationID, ResourceOrganization: member.OrganizationID, PrincipalProject: resource.Project, ResourceProject: resource.Project, Operation: authorization.ReadTelemetry, Granted: true, Token: true, TokenAllows: true, MFARequired: required, MFAAuthenticated: verified})
+		if err == nil {
+			return nil
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return dbError(ctx, err)
+	}
+	return platform.Forbidden
 }

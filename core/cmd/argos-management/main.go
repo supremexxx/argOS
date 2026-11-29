@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -80,7 +81,14 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if err = migrations.Apply(ctx, db, *engine); err != nil {
 		return fmt.Errorf("migration failed: %s", platform.Public(err))
 	}
-	handler, err := bootstrap.ManagementHandler(db, *engine)
+	var mfaKey []byte
+	if encoded := getenv("ARGOS_MFA_KEY"); encoded != "" {
+		mfaKey, err = base64.RawStdEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(mfaKey) != 32 {
+			return errors.New("invalid ARGOS_MFA_KEY")
+		}
+	}
+	handler, err := bootstrap.ManagementHandlerWithMFA(db, *engine, mfaKey)
 	if err != nil {
 		return err
 	}

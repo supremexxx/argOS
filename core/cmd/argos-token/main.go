@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -27,16 +28,17 @@ var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 
 func run(ctx context.Context, args []string, getenv func(string) string, output io.Writer, uid int) error {
 	if len(args) == 0 {
-		return errors.New("expected create, list or revoke")
+		return errors.New("expected create, list, revoke, mfa-enroll or mfa-reset")
 	}
 	operation := args[0]
-	if operation != "create" && operation != "list" && operation != "revoke" {
-		return errors.New("expected create, list or revoke")
+	if operation != "create" && operation != "list" && operation != "revoke" && operation != "mfa-enroll" && operation != "mfa-reset" {
+		return errors.New("expected create, list, revoke, mfa-enroll or mfa-reset")
 	}
 	flags := flag.NewFlagSet("argos-token "+operation, flag.ContinueOnError)
 	engine := flags.String("engine", "", "sqlite3 or postgres")
 	path := flags.String("sqlite-path", "", "existing SQLite database")
 	project := flags.String("project", "", "project UUID")
+	org := flags.String("organization", "", "organization UUID")
 	user := flags.String("user", "", "member UUID")
 	tokenID := flags.String("token-id", "", "token UUID")
 	expiry := flags.String("expires", "", "expiry as RFC3339 timestamp")
@@ -44,7 +46,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || !uuid.MatchString(*project) || (operation != "revoke" && !uuid.MatchString(*user)) || (operation == "revoke" && !uuid.MatchString(*tokenID)) {
+	if flags.NArg() != 0 || (operation != "mfa-enroll" && operation != "mfa-reset" && !uuid.MatchString(*project)) || ((operation == "mfa-enroll" || operation == "mfa-reset") && !uuid.MatchString(*org)) || (operation != "revoke" && !uuid.MatchString(*user)) || (operation == "revoke" && !uuid.MatchString(*tokenID)) {
 		return errors.New("valid project and member or token UUID required")
 	}
 	var expires time.Time
@@ -102,6 +104,36 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	}
 	actor := fmt.Sprintf("local-uid:%d", uid)
 	switch operation {
+	case "mfa-reset":
+		key, err := base64.RawStdEncoding.Strict().DecodeString(getenv("ARGOS_MFA_KEY"))
+		if err != nil || len(key) != 32 {
+			return errors.New("invalid ARGOS_MFA_KEY")
+		}
+		service, err := sqlstore.NewMFA(db, key)
+		if err != nil {
+			return err
+		}
+		if err = service.Reset(ctx, *org, *user, actor); err != nil {
+			return fmt.Errorf("MFA reset failed: %s", platform.Public(err))
+		}
+		return json.NewEncoder(output).Encode(map[string]string{"organization_id": *org, "user_id": *user, "status": "reset"})
+	case "mfa-enroll":
+		key, err := base64.RawStdEncoding.Strict().DecodeString(getenv("ARGOS_MFA_KEY"))
+		if err != nil || len(key) != 32 {
+			return errors.New("invalid ARGOS_MFA_KEY")
+		}
+		service, err := sqlstore.NewMFA(db, key)
+		if err != nil {
+			return err
+		}
+		secret, err := service.Enroll(ctx, *org, *user, actor)
+		if err != nil {
+			return fmt.Errorf("MFA enrollment failed: %s", platform.Public(err))
+		}
+		if err = json.NewEncoder(output).Encode(map[string]string{"organization_id": *org, "user_id": *user, "totp_secret": secret}); err != nil {
+			return errors.New("MFA enrolled but output failed; local recovery is required")
+		}
+		return nil
 	case "create":
 		token, err := admin.Create(ctx, platform.Project(*project), *user, actor, expires, strings.Split(*scopes, ","))
 		if err != nil {

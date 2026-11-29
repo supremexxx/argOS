@@ -73,3 +73,5 @@ Migration 8 adds explicit permission scopes for management tokens. A scope is ef
 Migration 9 adds a priority from 0 to 100 with default 0 for existing jobs. Ready jobs gain one priority point per minute since their next-attempt time within their project and job type.
 
 Migration 10 adds a bounded public error classification to failed jobs. Raw error text is not stored.
+
+Migration 11 adds encrypted TOTP factors, replay and rate-limit state, and credential-bound MFA evidence. The encryption key is supplied outside the database.

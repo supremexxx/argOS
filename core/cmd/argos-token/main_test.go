@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -59,6 +60,28 @@ func TestLocalTokenCommands(t *testing.T) {
 	out.Reset()
 	if err = run(ctx, []string{"revoke", "-engine", "sqlite3", "-sqlite-path", path, "-project", project, "-token-id", created.ID}, func(string) string { return "" }, &out, 42); err != nil {
 		t.Fatal(err)
+	}
+	key := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	env := func(name string) string {
+		if name == "ARGOS_MFA_KEY" {
+			return key
+		}
+		return ""
+	}
+	out.Reset()
+	enroll := []string{"mfa-enroll", "-engine", "sqlite3", "-sqlite-path", path, "-organization", org, "-user", user}
+	if err = run(ctx, enroll, env, &out, 42); err != nil {
+		t.Fatal(err)
+	}
+	var factor struct {
+		Secret string `json:"totp_secret"`
+	}
+	if err = json.Unmarshal(out.Bytes(), &factor); err != nil || factor.Secret == "" {
+		t.Fatal("enrollment output", err)
+	}
+	out.Reset()
+	if err = run(ctx, enroll, env, &out, 42); err == nil {
+		t.Fatal("duplicate MFA enrollment")
 	}
 	var count int
 	if err = db.QueryRow("SELECT COUNT(*) FROM audit_logs WHERE actor='local-uid:42' AND action IN ('token.create','token.revoke')").Scan(&count); err != nil || count != 2 {
