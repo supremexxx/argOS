@@ -64,17 +64,19 @@ func (a *ManagementAccess) Check(ctx context.Context, principal identity.Princip
 	if action != authorization.Read || resource.Project == "" || resource.ID == "" {
 		return platform.Forbidden
 	}
-	var permission string
+	var permission, resourceTable, resourceID string
 	switch resource.Kind {
 	case "events":
 		permission = "events.read"
+		resourceTable, resourceID = "events", "event_id"
 	case "issues":
 		permission = "issues.read"
+		resourceTable, resourceID = "issues", "issue_id"
 	default:
 		return platform.Forbidden
 	}
 	var found int
-	err := a.db.QueryRowContext(ctx, `SELECT 1 FROM credentials c JOIN token_permissions tp ON tp.org_id=c.org_id AND tp.credential_id=c.credential_id JOIN grants g ON g.org_id=c.org_id AND g.user_id=c.user_id AND g.project_id=c.project_id AND g.permission=tp.permission JOIN memberships m ON m.org_id=g.org_id AND m.user_id=g.user_id WHERE c.org_id=$1 AND c.credential_id=$2 AND c.user_id=$3 AND c.project_id=$4 AND c.kind='token' AND c.revoked_at IS NULL AND c.expires_at>$5 AND tp.permission=$6 AND g.revoked_audit_id IS NULL LIMIT 1`, member.OrganizationID, member.CredentialID, member.UserID, resource.Project, a.now().UTC().UnixMicro(), permission).Scan(&found)
+	err := a.db.QueryRowContext(ctx, `SELECT 1 FROM credentials c JOIN token_permissions tp ON tp.org_id=c.org_id AND tp.credential_id=c.credential_id JOIN grants g ON g.org_id=c.org_id AND g.user_id=c.user_id AND g.project_id=c.project_id AND g.permission=tp.permission JOIN memberships m ON m.org_id=g.org_id AND m.user_id=g.user_id WHERE c.org_id=$1 AND c.credential_id=$2 AND c.user_id=$3 AND c.project_id=$4 AND c.kind='token' AND c.revoked_at IS NULL AND c.expires_at>$5 AND tp.permission=$6 AND g.revoked_audit_id IS NULL AND EXISTS (SELECT 1 FROM `+resourceTable+` r WHERE r.project_id=c.project_id AND r.`+resourceID+`=$7) LIMIT 1`, member.OrganizationID, member.CredentialID, member.UserID, resource.Project, a.now().UTC().UnixMicro(), permission, resource.ID).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return platform.Forbidden
 	}

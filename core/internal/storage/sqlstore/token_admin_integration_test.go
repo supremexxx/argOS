@@ -3,6 +3,7 @@
 package sqlstore_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -59,6 +60,16 @@ func TestManagementTokenLifecycle(t *testing.T) {
 			if strings.Contains(string(b), token.Secret) || strings.Contains(string(b), "fingerprint") {
 				t.Fatal("secret returned in metadata")
 			}
+			eventStore, err := sqlstore.New(db, fixedClock{}, bytes.Repeat([]byte{1}, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = eventStore.StoreAndEnqueue(ctx, project("alpha"), event("event", "log")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = eventStore.StoreAndEnqueue(ctx, project("beta"), event("foreign", "log")); err != nil {
+				t.Fatal(err)
+			}
 			access, err := sqlstore.NewManagementAccess(db)
 			if err != nil {
 				t.Fatal(err)
@@ -71,6 +82,9 @@ func TestManagementTokenLifecycle(t *testing.T) {
 			}
 			if err = access.Check(ctx, principal, authorization.Read, authorization.Resource{Project: project("alpha"), Kind: "events", ID: key("event")}); err != nil {
 				t.Fatal(err)
+			}
+			if err = access.Check(ctx, principal, authorization.Read, authorization.Resource{Project: project("alpha"), Kind: "events", ID: key("foreign")}); !errors.Is(err, platform.Forbidden) {
+				t.Fatal("cross-project resource accepted", err)
 			}
 			if err = access.Check(ctx, principal, authorization.Read, authorization.Resource{Project: project("alpha"), Kind: "issues", ID: key("issue")}); !errors.Is(err, platform.Forbidden) {
 				t.Fatal("scope elevated", err)
