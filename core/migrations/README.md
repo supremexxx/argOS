@@ -75,3 +75,5 @@ Migration 9 adds a priority from 0 to 100 with default 0 for existing jobs. Read
 Migration 10 adds a bounded public error classification to failed jobs. Raw error text is not stored.
 
 Migration 11 adds encrypted TOTP factors, replay and rate-limit state, and credential-bound MFA evidence. The encryption key is supplied outside the database.
+
+Migration 12 adds token scopes for job cancellation and replay and preserves existing token permissions.

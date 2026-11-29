@@ -56,7 +56,7 @@ func TestManagementStartup(t *testing.T) {
 	for {
 		var count int
 		err = db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count)
-		if err == nil && count == 11 {
+		if err == nil && count == 12 {
 			break
 		}
 		select {

@@ -43,7 +43,7 @@ func Apply(ctx context.Context, db *sql.DB, engine string) error {
 	if _, err = tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, checksum TEXT NOT NULL)"); err != nil {
 		return err
 	}
-	for version, name := range []string{"001_foundation.sql", "002_job_attempts.sql", "003_log_retention.sql", "004_log_trace.sql", "005_span_sources.sql", "006_log_span.sql", "007_error_similarity.sql", "008_token_permissions.sql", "009_job_priority.sql", "010_job_diagnostic.sql", "011_mfa.sql"} {
+	for version, name := range []string{"001_foundation.sql", "002_job_attempts.sql", "003_log_retention.sql", "004_log_trace.sql", "005_span_sources.sql", "006_log_span.sql", "007_error_similarity.sql", "008_token_permissions.sql", "009_job_priority.sql", "010_job_diagnostic.sql", "011_mfa.sql", "012_job_permissions.sql"} {
 		body, err := scripts.ReadFile(dialect + "/" + name)
 		if err != nil {
 			return err
@@ -71,7 +71,7 @@ func Apply(ctx context.Context, db *sql.DB, engine string) error {
 	if err = tx.QueryRowContext(ctx, "SELECT MAX(version) FROM schema_migrations").Scan(&highest); err != nil {
 		return err
 	}
-	if highest != 11 {
+	if highest != 12 {
 		return errors.New("unknown migration version")
 	}
 	return tx.Commit()

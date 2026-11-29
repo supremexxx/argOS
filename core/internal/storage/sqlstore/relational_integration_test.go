@@ -70,7 +70,7 @@ func TestMigrationRestoreAndPlan(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if m.number("SELECT COUNT(*) FROM schema_migrations") != 11 {
+			if m.number("SELECT COUNT(*) FROM schema_migrations") != 12 {
 				t.Fatal("replay")
 			}
 			m.ok("INSERT INTO organizations VALUES($1,'restore')", key("org"))

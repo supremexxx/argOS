@@ -8,11 +8,11 @@ import (
 )
 
 func TestRoleMatrix(t *testing.T) {
-	ops := []Operation{ReadTelemetry, Triage, ImportArtifact, ConfigureProject, ManageProjectMembers, ManageOrganization, ExportData, DeleteData, ManageSystem, RecoverSystem, Collect, ReadSDKConfig, "unknown"}
+	ops := []Operation{ReadTelemetry, Triage, CancelJob, ReplayJob, ImportArtifact, ConfigureProject, ManageProjectMembers, ManageOrganization, ExportData, DeleteData, ManageSystem, RecoverSystem, Collect, ReadSDKConfig, "unknown"}
 	expected := map[Role]map[Operation]bool{
-		OrganizationOwner: {ReadTelemetry: true, Triage: true, ImportArtifact: true, ConfigureProject: true, ManageProjectMembers: true, ExportData: true, DeleteData: true},
-		ProjectAdmin:      {ReadTelemetry: true, Triage: true, ImportArtifact: true, ConfigureProject: true, ManageProjectMembers: true},
-		Developer:         {ReadTelemetry: true, Triage: true, ImportArtifact: true, ConfigureProject: true},
+		OrganizationOwner: {ReadTelemetry: true, Triage: true, CancelJob: true, ReplayJob: true, ImportArtifact: true, ConfigureProject: true, ManageProjectMembers: true, ExportData: true, DeleteData: true},
+		ProjectAdmin:      {ReadTelemetry: true, Triage: true, CancelJob: true, ReplayJob: true, ImportArtifact: true, ConfigureProject: true, ManageProjectMembers: true},
+		Developer:         {ReadTelemetry: true, Triage: true, CancelJob: true, ReplayJob: true, ImportArtifact: true, ConfigureProject: true},
 		Viewer:            {ReadTelemetry: true}, InstanceAdmin: {ReadTelemetry: true},
 	}
 	for role, allow := range expected {

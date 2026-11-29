@@ -23,6 +23,8 @@ const (
 	ReadSDKConfig        Operation = "read_sdk_config"
 	ReadTelemetry        Operation = "read_telemetry"
 	Triage               Operation = "triage"
+	CancelJob            Operation = "cancel_job"
+	ReplayJob            Operation = "replay_job"
 	ImportArtifact       Operation = "import_artifact"
 	ConfigureProject     Operation = "configure_project"
 	ManageProjectMembers Operation = "manage_project_members"
@@ -93,6 +95,7 @@ func Evaluate(ctx context.Context, r Request) (Decision, error) {
 	if r.ResourceProject == "" && r.Operation != ManageOrganization {
 		return Decision{}, platform.Forbidden
 	}
+	jobOperation := r.Operation == CancelJob || r.Operation == ReplayJob
 	sensitive := r.Operation == ExportData || r.Operation == DeleteData
 	if sensitive && !r.Reauthenticated {
 		return Decision{}, platform.Forbidden
@@ -100,11 +103,11 @@ func Evaluate(ctx context.Context, r Request) (Decision, error) {
 	allowed := false
 	switch r.Role {
 	case OrganizationOwner:
-		allowed = r.Operation == ManageOrganization || (r.ResourceProject != "" && (r.Operation == ReadTelemetry || r.Operation == Triage || r.Operation == ImportArtifact || r.Operation == ConfigureProject || r.Operation == ManageProjectMembers || sensitive))
+		allowed = r.Operation == ManageOrganization || (r.ResourceProject != "" && (r.Operation == ReadTelemetry || r.Operation == Triage || r.Operation == ImportArtifact || r.Operation == ConfigureProject || r.Operation == ManageProjectMembers || sensitive || (jobOperation && r.Granted)))
 	case ProjectAdmin:
-		allowed = r.ResourceProject != "" && (r.Operation == ReadTelemetry || r.Operation == Triage || r.Operation == ImportArtifact || r.Operation == ConfigureProject || (r.Operation == ManageProjectMembers && r.Granted))
+		allowed = r.ResourceProject != "" && (r.Operation == ReadTelemetry || r.Operation == Triage || r.Operation == ImportArtifact || r.Operation == ConfigureProject || (r.Operation == ManageProjectMembers && r.Granted) || (jobOperation && r.Granted))
 	case Developer:
-		allowed = r.ResourceProject != "" && (r.Operation == ReadTelemetry || r.Operation == Triage || (r.Granted && (r.Operation == ImportArtifact || r.Operation == ConfigureProject)))
+		allowed = r.ResourceProject != "" && (r.Operation == ReadTelemetry || r.Operation == Triage || (r.Granted && (r.Operation == ImportArtifact || r.Operation == ConfigureProject || jobOperation)))
 	case Viewer:
 		allowed = r.ResourceProject != "" && r.Operation == ReadTelemetry
 	case InstanceAdmin:
@@ -113,5 +116,5 @@ func Evaluate(ctx context.Context, r Request) (Decision, error) {
 	if !allowed {
 		return Decision{}, platform.Forbidden
 	}
-	return Decision{Audit: sensitive || r.Operation == ManageOrganization || r.Operation == ManageProjectMembers || r.Operation == ConfigureProject || r.Operation == ImportArtifact}, nil
+	return Decision{Audit: sensitive || r.Operation == ManageOrganization || r.Operation == ManageProjectMembers || r.Operation == ConfigureProject || r.Operation == ImportArtifact || jobOperation}, nil
 }
