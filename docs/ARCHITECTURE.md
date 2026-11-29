@@ -1,6 +1,6 @@
 # Architecture reference
 
-Design baseline: v2.0.1 (documentation only). Implementation has not started. Decisions remain subject to approval and experimental validation.
+Design baseline: v2.0.1. LOT-01 now includes executable protocol and [Go domain contracts](../core/README.md). Design decisions remain subject to approval and experimental validation.
 
 ## Runtime
 

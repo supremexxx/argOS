@@ -1,0 +1,332 @@
+[
+  {
+    "event_type": "error.exception",
+    "payload": {
+      "type": "DemoError",
+      "message": "Synthetic failure",
+      "handled": false,
+      "causes": [
+        {
+          "type": "ExampleCause"
+        }
+      ],
+      "frames": [
+        {
+          "function": "demo",
+          "line": 12
+        }
+      ]
+    }
+  },
+  {
+    "event_type": "error.handled",
+    "payload": {
+      "type": "DemoError",
+      "message": "Synthetic failure",
+      "handled": true,
+      "causes": [
+        {
+          "type": "ExampleCause"
+        }
+      ],
+      "frames": [
+        {
+          "function": "demo",
+          "line": 12
+        }
+      ]
+    }
+  },
+  {
+    "event_type": "crash.fatal",
+    "payload": {
+      "category": "fatal",
+      "source": "test_lab",
+      "confidence": "high",
+      "threads": [
+        {
+          "id": "main",
+          "frames": [
+            {
+              "address": "0x10"
+            }
+          ]
+        }
+      ],
+      "modules": [
+        {
+          "name": "example"
+        }
+      ]
+    }
+  },
+  {
+    "event_type": "crash.native",
+    "payload": {
+      "category": "native",
+      "source": "test_lab",
+      "confidence": "high",
+      "threads": [
+        {
+          "id": "main",
+          "frames": [
+            {
+              "address": "0x10"
+            }
+          ]
+        }
+      ],
+      "modules": [
+        {
+          "name": "example"
+        }
+      ]
+    }
+  },
+  {
+    "event_type": "crash.anr",
+    "payload": {
+      "category": "anr",
+      "source": "test_lab",
+      "confidence": "high",
+      "threads": [
+        {
+          "id": "main",
+          "frames": [
+            {
+              "address": "0x10"
+            }
+          ]
+        }
+      ],
+      "modules": [
+        {
+          "name": "example"
+        }
+      ]
+    }
+  },
+  {
+    "event_type": "crash.hang",
+    "payload": {
+      "category": "hang",
+      "source": "test_lab",
+      "confidence": "high",
+      "threads": [
+        {
+          "id": "main",
+          "frames": [
+            {
+              "address": "0x10"
+            }
+          ]
+        }
+      ],
+      "modules": [
+        {
+          "name": "example"
+        }
+      ]
+    }
+  },
+  {
+    "event_type": "crash.termination",
+    "payload": {
+      "category": "unknown",
+      "source": "test_lab",
+      "confidence": "low",
+      "threads": [
+        {
+          "id": "main",
+          "frames": [
+            {
+              "address": "0x10"
+            }
+          ]
+        }
+      ],
+      "modules": [
+        {
+          "name": "example"
+        }
+      ]
+    }
+  },
+  {
+    "event_type": "session.start",
+    "session_id": "d5fcae60-33c0-4a48-9d05-0aada70a51a6",
+    "payload": {
+      "state": "started"
+    }
+  },
+  {
+    "event_type": "session.heartbeat",
+    "session_id": "d5fcae60-33c0-4a48-9d05-0aada70a51a6",
+    "payload": {
+      "state": "active"
+    }
+  },
+  {
+    "event_type": "session.end",
+    "session_id": "d5fcae60-33c0-4a48-9d05-0aada70a51a6",
+    "payload": {
+      "state": "unknown"
+    }
+  },
+  {
+    "event_type": "lifecycle.foreground",
+    "payload": {
+      "transition": "foreground"
+    }
+  },
+  {
+    "event_type": "lifecycle.background",
+    "payload": {
+      "transition": "background"
+    }
+  },
+  {
+    "event_type": "performance.startup",
+    "payload": {
+      "metric": "startup",
+      "value": 24,
+      "unit": "ms",
+      "method": "sample",
+      "period_ms": 1000,
+      "coverage": 0.75
+    }
+  },
+  {
+    "event_type": "performance.render",
+    "payload": {
+      "metric": "render",
+      "value": 24,
+      "unit": "ms",
+      "method": "sample",
+      "period_ms": 1000,
+      "coverage": 0.75
+    }
+  },
+  {
+    "event_type": "performance.memory",
+    "payload": {
+      "metric": "memory",
+      "value": 24,
+      "unit": "bytes",
+      "method": "sample",
+      "period_ms": 1000,
+      "coverage": 0.75
+    }
+  },
+  {
+    "event_type": "performance.cpu",
+    "payload": {
+      "metric": "cpu",
+      "value": 24,
+      "unit": "percent",
+      "method": "sample",
+      "period_ms": 1000,
+      "coverage": 0.75
+    }
+  },
+  {
+    "event_type": "network.request",
+    "payload": {
+      "method": "GET",
+      "route": "/items/{item}",
+      "duration_ms": 7.5,
+      "status_code": 200,
+      "response_bytes": 12
+    }
+  },
+  {
+    "event_type": "network.failure",
+    "payload": {
+      "method": "GET",
+      "route": "/items/{item}",
+      "duration_ms": 7.5,
+      "failure_category": "timeout"
+    }
+  },
+  {
+    "event_type": "trace.span",
+    "trace_id": "adff19644c3442fd90ee175811df8e52",
+    "span_id": "cfd89018452b6cba",
+    "payload": {
+      "name": "load",
+      "duration_ms": 8,
+      "status": "ok",
+      "parent_span_id": "1234567890abcdef"
+    }
+  },
+  {
+    "event_type": "log.entry",
+    "severity": "info",
+    "attributes": {
+      "phase": "read"
+    },
+    "payload": {
+      "category": "test",
+      "message": "Synthetic log"
+    }
+  },
+  {
+    "event_type": "navigation.screen",
+    "payload": {
+      "screen": "Préférences"
+    }
+  },
+  {
+    "event_type": "flow.start",
+    "payload": {
+      "instance_id": "d5fcae60-33c0-4a48-9d05-0aada70a51a6",
+      "definition": "setup",
+      "version": "1"
+    }
+  },
+  {
+    "event_type": "flow.step",
+    "payload": {
+      "instance_id": "d5fcae60-33c0-4a48-9d05-0aada70a51a6",
+      "definition": "setup",
+      "version": "1",
+      "step": "profile"
+    }
+  },
+  {
+    "event_type": "flow.complete",
+    "payload": {
+      "instance_id": "d5fcae60-33c0-4a48-9d05-0aada70a51a6",
+      "definition": "setup",
+      "version": "1"
+    }
+  },
+  {
+    "event_type": "flow.abandon",
+    "payload": {
+      "instance_id": "d5fcae60-33c0-4a48-9d05-0aada70a51a6",
+      "definition": "setup",
+      "version": "1",
+      "abandon_kind": "inferred"
+    }
+  },
+  {
+    "event_type": "custom.event",
+    "attributes": {
+      "source": "test"
+    },
+    "payload": {
+      "name": "demo.click"
+    }
+  },
+  {
+    "event_type": "sdk.diagnostic",
+    "attributes": {
+      "reason": "capacity"
+    },
+    "payload": {
+      "name": "queue.dropped",
+      "value": 2
+    }
+  }
+]

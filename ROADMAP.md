@@ -1,6 +1,6 @@
 # Engineering roadmap
 
-Goal: complete production-quality 1.0.0, not an MVP. All implementation tasks are pending. Design baseline v2.0.1 describes 167 initial tasks and 74 proposed ADRs.
+Goal: complete production-quality 1.0.0. Technical foundations are in progress. Design baseline v2.0.1 describes 167 initial tasks and 74 proposed ADRs.
 
 | Lot | Scope | Exit evidence |
 |---|---|---|
@@ -17,4 +17,24 @@ Goal: complete production-quality 1.0.0, not an MVP. All implementation tasks ar
 | 11 | Production validation | Security, load and synthetic Test Labs |
 | 12 | Public release | All release gates and signed packages |
 
-Security, testing and documentation are transversal. No dates or performance guarantees are established. Next implementation step after explicit approval: initialize toolchains and executable contracts.
+Security, testing and documentation are transversal. No dates or performance guarantees are established.
+
+## LOT-01 progress
+
+FND-002/003/010: the first protocol package uses a pinned Node environment, locked development dependencies, a local test command and a read-only CI workflow. Hosted CI evidence and the remaining toolchains are pending.
+
+FND-004: the draft schema checks common fields and payloads for all 27 native event types in TPS-001. The wire validator accepts UTF-8 JSON and GZIP and applies the size, count and depth limits before schema validation. The SDK queue and server storage boundaries exercise the privacy contract with synthetic data. JavaScript, Swift and JVM reference codecs exchange the shared fixtures in both directions with semantic and rejection checks at every hop. Production SDK integration, device execution and contract approval remain open.
+
+Call `inspectWireBatch(bytesOrAsyncByteStream, encoding)` in `protocol/contracts/v1/wire-envelope.mjs` for a native body. The default encoding is `identity`. For `gzip`, the proposed transmitted cap is 5 MiB + 64 KiB to allow framing overhead. All GZIP members share one 5 MiB decoded budget. The decoder verifies member integrity and rejects trailing junk. The full decoded byte count includes whitespace.
+
+Within the envelope, each of at most 100 events has a 256 KiB UTF-8 budget, from its first token through its last, including internal whitespace and escapes. Duplicate decoded keys, numeric overflow and excess bytes in an individual event yield errors at its batch index. Invalid framing, syntax, UTF-8, envelope-level ambiguity or excessive nesting reject the batch. The proposed depth convention counts each nested object or array, with the envelope root and each event root starting at one and an inclusive ceiling of ten. The result reports validation errors and grants no acknowledgment of persistence.
+
+Wire choices for review include the major.minor version string, application and payload field names, durations in milliseconds, coverage as a fraction and a 128-byte UTF-8 budget for logical names. The validator checks the custom formats `uint64-decimal` and `name-128-bytes` and rejects a span that names itself as parent. Event timestamps, session and trace identifiers, log severity and optional scalar context use the common event fields. The flow event type identifies the transition. Native SDKs must supply normalized routes and filtered text before local persistence.
+
+FND-005: the proposed [native ACK and retry contract](protocol/contracts/v1/ACK.md) has per-ID fixtures, SDK decision tests and isolated SQLite/PostgreSQL transaction tests. Production queue integration, measured deduplication retention and owner approval remain open.
+
+FND-006: the [internal Core contracts](core/README.md) define the 13 domain boundaries in Go, with shared transaction, read and cancellation tests against SQLite and PostgreSQL. The Go ingestion service consumes typed FND-004 inputs and produces domain outcomes for the FND-005 transport adapter. Runtime wiring and business engine implementations remain open. FND-001, FND-008 and FND-009 remain open.
+
+FND-007: the [relational schema and column dictionary](core/migrations/README.md) cover the foundation domains. The Go repository uses the versioned migration on both engines. Shared integration checks exercise tenant isolation, retention, concurrent replay, transaction rollback, restore and index eligibility. Partitioning and operational cutover remain deployment decisions.
+
+FND-008: database-backed claims, fenced leases, attempts, expiry recovery and transactional database completion are implemented. Configurable exponential retry with equal jitter is available for explicit failures. Expired-lease recovery also supports per-task jitter in bounded project/type batches. Audited cancellation and replay are implemented at the storage boundary. Worker scheduling, authorization enforcement and external-effect handling remain open.

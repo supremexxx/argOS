@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:argos:protocol:v1:ack",
+  "title": "Native ingestion response for HTTP 200",
+  "allOf": [
+    {"$ref": "#/$defs/header"},
+    {"type": "object", "properties": {"results": {"type": "array", "items": {"$ref": "#/$defs/result"}}}}
+  ],
+  "$defs": {
+    "id": {"type": "string", "format": "uuid", "minLength": 36, "maxLength": 36},
+    "header": {
+      "type": "object", "required": ["envelope_id", "results"],
+      "properties": {"envelope_id": {"$ref": "#/$defs/id"}, "results": {"type": "array", "maxItems": 100}}
+    },
+    "result": {
+      "type": "object", "required": ["event_id", "status"], "additionalProperties": false,
+      "properties": {
+        "event_id": {"$ref": "#/$defs/id"},
+        "status": {"enum": ["accepted", "duplicate", "rejected_permanent", "retryable"]},
+        "durable": {"const": true},
+        "code": {"enum": ["id_conflict", "invalid_event", "oversize"]}
+      },
+      "oneOf": [
+        {"properties": {"status": {"enum": ["accepted", "duplicate"]}, "durable": true, "code": false}, "required": ["durable"]},
+        {"properties": {"status": {"const": "rejected_permanent"}, "code": true, "durable": false}, "required": ["code"]},
+        {"properties": {"status": {"const": "retryable"}, "code": false, "durable": false}}
+      ]
+    }
+  }
+}

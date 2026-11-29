@@ -1,0 +1,1 @@
+ALTER TABLE jobs ADD COLUMN attempt BIGINT NOT NULL DEFAULT 0 CHECK (attempt >= 0);

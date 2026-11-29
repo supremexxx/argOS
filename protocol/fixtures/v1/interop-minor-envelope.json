@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.1",
+  "envelope_id": "039a45e4-f5a8-4a76-b1dc-de51df546c67",
+  "sent_at": "2026-11-29T13:00:01.001Z",
+  "events": [{
+    "schema_version": "1.1",
+    "event_id": "abb493be-eb50-4459-927e-dc560216d206",
+    "event_type": "trace.span",
+    "timestamp": "2026-11-29T13:00:00.123456789+00:00",
+    "sequence": "18446744073709551615",
+    "trace_id": "000000000000000000000000000000ab",
+    "span_id": "00000000000000cd",
+    "application": {"id":"example.test","release":"1.0","build":"001","platform":"lab","environment":"test"},
+    "sdk": {"name":"synthetic","version":"1.0"},
+    "payload": {"name":"Préférences / e\u0301 / 東京 🔎","duration_ms":0.125,"status":"ok"},
+    "attributes": {"enabled":false,"count":0,"empty":""},
+    "breadcrumbs": [{"name":"opened"},{"name":"closed"}],
+    "future_extension": {"optional":null,"escaped":"line\nquote\"slash\\"}
+  }]
+}

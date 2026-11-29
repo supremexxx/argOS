@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "envelope_id": "315c15cb-7421-430f-8d2f-cb94cd38f89c",
+  "events": [
+    {
+      "schema_version": "1.0",
+      "event_type": "error.handled",
+      "timestamp": "2026-11-29T13:00:00Z",
+      "application": {
+        "id": "example.test",
+        "release": "1.0",
+        "build": "1",
+        "platform": "web",
+        "environment": "test"
+      },
+      "sdk": {
+        "name": "synthetic",
+        "version": "1.0"
+      },
+      "payload": {
+        "type": "ExampleError",
+        "message": "Synthetic example",
+        "handled": true,
+        "causes": [],
+        "frames": []
+      }
+    }
+  ]
+}

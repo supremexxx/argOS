@@ -1,0 +1,546 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:argos:protocol:v1",
+  "title": "Proposed native telemetry batch and event payloads",
+  "allOf": [
+    {
+      "$ref": "#/$defs/batch"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^1\\.(0|[1-9][0-9]*)$"
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "minLength": 36,
+      "maxLength": 36
+    },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "boundedName": {"type": "string", "minLength": 1, "format": "name-128-bytes"},
+    "frame": {
+      "type": "object",
+      "properties": {
+        "function": {"type": "string", "minLength": 1},
+        "file": {"type": "string", "minLength": 1},
+        "module": {"type": "string", "minLength": 1},
+        "address": {"type": "string", "minLength": 1},
+        "line": {"type": "integer", "minimum": 0},
+        "column": {"type": "integer", "minimum": 0},
+        "raw": {"type": "string", "minLength": 1}
+      },
+      "anyOf": [
+        {"required": ["function"], "properties": {"function": true}},
+        {"required": ["file"], "properties": {"file": true}},
+        {"required": ["module"], "properties": {"module": true}},
+        {"required": ["address"], "properties": {"address": true}},
+        {"required": ["raw"], "properties": {"raw": true}}
+      ]
+    },
+    "frames": {"type": "array", "items": {"$ref": "#/$defs/frame"}, "maxItems": 256},
+    "errorPayload": {
+      "type": "object",
+      "required": ["type", "message", "handled", "frames", "causes"],
+      "properties": {
+        "type": {"type": "string", "minLength": 1},
+        "message": {"type": "string"},
+        "handled": {"type": "boolean"},
+        "frames": {"$ref": "#/$defs/frames"},
+        "causes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {"type": "string", "minLength": 1},
+              "message": {"type": "string"},
+              "frames": {"$ref": "#/$defs/frames"}
+            }
+          }
+        }
+      }
+    },
+    "crashPayload": {
+      "type": "object",
+      "required": ["category", "source", "confidence"],
+      "properties": {
+        "category": {"type": "string", "minLength": 1},
+        "source": {"type": "string", "minLength": 1},
+        "confidence": {"enum": ["low", "medium", "high"]},
+        "threads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {"id": {"type": "string", "minLength": 1}, "frames": {"$ref": "#/$defs/frames"}}
+          }
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"name": {"type": "string", "minLength": 1}, "build_id": {"type": "string", "minLength": 1}}
+          }
+        }
+      }
+    },
+    "sessionPayload": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": {"enum": ["started", "active", "background", "resumed", "ended", "crashed", "unknown"]},
+        "end_reason": {"type": "string", "minLength": 1}
+      }
+    },
+    "navigationPayload": {
+      "type": "object",
+      "required": ["screen"],
+      "properties": {"screen": {"$ref": "#/$defs/boundedName"}}
+    },
+    "performancePayload": {
+      "type": "object",
+      "required": ["metric", "value", "unit", "method", "period_ms", "coverage"],
+      "properties": {
+        "metric": {"$ref": "#/$defs/boundedName"},
+        "value": {"type": "number"},
+        "unit": {"type": "string", "minLength": 1},
+        "method": {"type": "string", "minLength": 1},
+        "period_ms": {"type": "number", "minimum": 0},
+        "coverage": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "networkPayload": {
+      "type": "object",
+      "required": ["method", "route", "duration_ms"],
+      "properties": {
+        "method": {"type": "string", "pattern": "^[A-Z]+$"},
+        "route": {"type": "string", "pattern": "^/(?!/)[^?#\\s\\\\]*$"},
+        "duration_ms": {"type": "number", "minimum": 0},
+        "status_code": {"type": "integer", "minimum": 100, "maximum": 599},
+        "failure_category": {"type": "string", "minLength": 1},
+        "request_bytes": {"type": "integer", "minimum": 0},
+        "response_bytes": {"type": "integer", "minimum": 0},
+        "body": false,
+        "request_body": false,
+        "response_body": false,
+        "headers": false,
+        "request_headers": false,
+        "response_headers": false,
+        "cookies": false
+      }
+    },
+    "spanPayload": {
+      "type": "object",
+      "required": ["name", "duration_ms", "status"],
+      "properties": {
+        "name": {"$ref": "#/$defs/boundedName"},
+        "duration_ms": {"type": "number", "minimum": 0},
+        "status": {"enum": ["unset", "ok", "error"]},
+        "parent_span_id": {"$ref": "#/$defs/event/properties/span_id"}
+      }
+    },
+    "logPayload": {
+      "type": "object",
+      "required": ["message", "category"],
+      "properties": {"message": {"type": "string"}, "category": {"$ref": "#/$defs/boundedName"}}
+    },
+    "flowPayload": {
+      "type": "object",
+      "required": ["instance_id", "definition", "version"],
+      "properties": {
+        "instance_id": {"$ref": "#/$defs/uuid"},
+        "definition": {"$ref": "#/$defs/boundedName"},
+        "version": {"type": "string", "minLength": 1},
+        "step": {"$ref": "#/$defs/boundedName"},
+        "abandon_kind": {"enum": ["explicit", "inferred"]}
+      }
+    },
+    "namedPayload": {"type": "object", "required": ["name"], "properties": {"name": {"$ref": "#/$defs/boundedName"}}},
+    "diagnosticPayload": {
+      "type": "object",
+      "required": ["name", "value"],
+      "properties": {"name": {"$ref": "#/$defs/boundedName"}, "value": {"type": "number", "minimum": 0}}
+    },
+    "batch": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "envelope_id",
+        "events"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/version"
+        },
+        "envelope_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/utc"
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100
+        }
+      }
+    },
+    "event": {
+      "allOf": [
+        {
+          "if": {"properties": {"event_type": {"enum": ["error.exception"]}}},
+          "then": {"properties": {"payload": {"$ref": "#/$defs/errorPayload"}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["error.handled"]}}},
+          "then": {
+            "properties": {
+              "payload": {
+                "allOf": [
+                  {"$ref": "#/$defs/errorPayload"},
+                  {"type": "object", "properties": {"handled": {"const": true}}}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "enum": ["crash.fatal", "crash.anr", "crash.native", "crash.hang", "crash.termination"]
+              }
+            }
+          },
+          "then": {"properties": {"payload": {"$ref": "#/$defs/crashPayload"}}}
+        },
+        {
+          "if": {
+            "properties": {"event_type": {"enum": ["session.start", "session.heartbeat", "session.end"]}}
+          },
+          "then": {
+            "properties": {"payload": {"$ref": "#/$defs/sessionPayload"}, "session_id": true},
+            "required": ["session_id"]
+          }
+        },
+        {
+          "if": {"properties": {"event_type": {"const": "session.start"}}},
+          "then": {"properties": {"payload": {"type": "object", "properties": {"state": {"const": "started"}}}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"const": "session.heartbeat"}}},
+          "then": {"properties": {"payload": {"type": "object", "properties": {"state": {"enum": ["active", "background", "resumed", "unknown"]}}}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"const": "session.end"}}},
+          "then": {"properties": {"payload": {"type": "object", "properties": {"state": {"enum": ["ended", "crashed", "unknown"]}}}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["lifecycle.foreground"]}}},
+          "then": {
+            "properties": {
+              "payload": {
+                "type": "object",
+                "required": ["transition"],
+                "properties": {"transition": {"const": "foreground"}}
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["lifecycle.background"]}}},
+          "then": {
+            "properties": {
+              "payload": {
+                "type": "object",
+                "required": ["transition"],
+                "properties": {"transition": {"const": "background"}}
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["navigation.screen"]}}},
+          "then": {"properties": {"payload": {"$ref": "#/$defs/navigationPayload"}}}
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "enum": [
+                  "performance.startup",
+                  "performance.render",
+                  "performance.memory",
+                  "performance.cpu"
+                ]
+              }
+            }
+          },
+          "then": {"properties": {"payload": {"$ref": "#/$defs/performancePayload"}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["network.request"]}}},
+          "then": {
+            "properties": {
+              "payload": {
+                "allOf": [
+                  {"$ref": "#/$defs/networkPayload"},
+                  {"type": "object", "required": ["status_code"], "properties": {"status_code": true}}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["network.failure"]}}},
+          "then": {
+            "properties": {
+              "payload": {
+                "allOf": [
+                  {"$ref": "#/$defs/networkPayload"},
+                  {
+                    "type": "object",
+                    "required": ["failure_category"],
+                    "properties": {"failure_category": true}
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["trace.span"]}}},
+          "then": {
+            "properties": {"payload": {"$ref": "#/$defs/spanPayload"}, "trace_id": true, "span_id": true},
+            "required": ["trace_id", "span_id"]
+          }
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["log.entry"]}}},
+          "then": {
+            "properties": {"payload": {"$ref": "#/$defs/logPayload"}, "severity": true},
+            "required": ["severity"]
+          }
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["flow.start", "flow.complete"]}}},
+          "then": {"properties": {"payload": {"$ref": "#/$defs/flowPayload"}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["flow.step"]}}},
+          "then": {
+            "properties": {
+              "payload": {
+                "allOf": [
+                  {"$ref": "#/$defs/flowPayload"},
+                  {"type": "object", "required": ["step"], "properties": {"step": true}}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["flow.abandon"]}}},
+          "then": {
+            "properties": {
+              "payload": {
+                "allOf": [
+                  {"$ref": "#/$defs/flowPayload"},
+                  {
+                    "type": "object",
+                    "required": ["abandon_kind"],
+                    "properties": {"abandon_kind": true}
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["custom.event"]}}},
+          "then": {"properties": {"payload": {"$ref": "#/$defs/namedPayload"}}}
+        },
+        {
+          "if": {"properties": {"event_type": {"enum": ["sdk.diagnostic"]}}},
+          "then": {"properties": {"payload": {"$ref": "#/$defs/diagnosticPayload"}}}
+        }
+      ],
+      "type": "object",
+      "required": [
+        "schema_version",
+        "event_id",
+        "event_type",
+        "timestamp",
+        "application",
+        "sdk",
+        "payload"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/version"
+        },
+        "event_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "event_type": {
+          "enum": [
+            "error.exception",
+            "error.handled",
+            "crash.fatal",
+            "crash.native",
+            "crash.anr",
+            "crash.hang",
+            "crash.termination",
+            "session.start",
+            "session.end",
+            "session.heartbeat",
+            "lifecycle.foreground",
+            "lifecycle.background",
+            "performance.startup",
+            "performance.render",
+            "performance.memory",
+            "performance.cpu",
+            "network.request",
+            "network.failure",
+            "trace.span",
+            "log.entry",
+            "navigation.screen",
+            "flow.start",
+            "flow.step",
+            "flow.complete",
+            "flow.abandon",
+            "custom.event",
+            "sdk.diagnostic"
+          ]
+        },
+        "timestamp": {
+          "$ref": "#/$defs/utc"
+        },
+        "sequence": {
+          "type": "string",
+          "format": "uint64-decimal"
+        },
+        "severity": {
+          "enum": [
+            "debug",
+            "info",
+            "warning",
+            "error",
+            "fatal"
+          ]
+        },
+        "application": {
+          "type": "object",
+          "required": [
+            "id",
+            "release",
+            "build",
+            "platform",
+            "environment"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "release": {
+              "type": "string",
+              "minLength": 1
+            },
+            "build": {
+              "type": "string",
+              "minLength": 1
+            },
+            "platform": {
+              "type": "string",
+              "minLength": 1
+            },
+            "environment": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "sdk": {
+          "type": "object",
+          "required": [
+            "name",
+            "version"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "session_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "installation_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "trace_id": {
+          "type": "string",
+          "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
+        },
+        "span_id": {
+          "type": "string",
+          "pattern": "^(?!0{16}$)[0-9a-f]{16}$"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "device": {
+          "type": "object"
+        },
+        "attributes": {
+          "type": "object",
+          "maxProperties": 100,
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          }
+        },
+        "breadcrumbs": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  }
+}

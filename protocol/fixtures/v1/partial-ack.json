@@ -1,0 +1,9 @@
+{
+  "envelope_id": "315c15cb-7421-430f-8d2f-cb94cd38f89c",
+  "results": [
+    {"event_id":"00000000-0000-4000-8000-000000000003","status":"rejected_permanent","code":"invalid_event"},
+    {"event_id":"00000000-0000-4000-8000-000000000001","status":"accepted","durable":true},
+    {"event_id":"00000000-0000-4000-8000-000000000004","status":"retryable"},
+    {"event_id":"00000000-0000-4000-8000-000000000002","status":"duplicate","durable":true}
+  ]
+}

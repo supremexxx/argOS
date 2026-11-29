@@ -1,0 +1,41 @@
+package grouping
+
+import (
+	"context"
+	"github.com/supremexxx/argOS/core/internal/platform"
+)
+
+type Occurrence struct {
+	Project              platform.Project
+	EventID, RuleVersion string
+}
+type Association struct {
+	Occurrence
+	IssueID, AuditID string
+}
+
+// Reconcile produces the one active association and whether it needs an
+// audited write. The adapter locks the existing association and persists both
+// the replacement and audit entry atomically.
+func Reconcile(old *Association, next Association) (Association, bool, error) {
+	if next.Project == "" || next.EventID == "" || next.RuleVersion == "" || next.IssueID == "" || next.AuditID == "" {
+		return Association{}, false, platform.Validation
+	}
+	if old != nil {
+		if old.Project != next.Project || old.EventID != next.EventID {
+			return Association{}, false, platform.Conflict
+		}
+		if old.RuleVersion == next.RuleVersion && old.IssueID == next.IssueID {
+			return *old, false, nil
+		}
+		if old.AuditID == next.AuditID {
+			return Association{}, false, platform.Conflict
+		}
+	}
+	return next, true, nil
+}
+
+// Associate enforces one active association per occurrence and audits any reconciliation atomically.
+type Service interface {
+	Associate(context.Context, Occurrence) (Association, error)
+}

@@ -1,0 +1,149 @@
+import { validateTelemetryEvent } from "./telemetry-envelope.mjs";
+
+// Only these paths may reach a sink. "checked" fields have a constrained type
+// in the event schema, which is checked again on the fresh output object.
+const checked = "checked";
+const label = "label";
+const hidden = "hidden";
+const frame = { function: label, file: label, module: label, address: "address", raw: hidden, line: checked, column: checked };
+const frames = [frame];
+const error = { type: label, message: hidden, handled: checked, frames, causes: [{ type: label, message: hidden, frames }] };
+const families = {
+  error,
+  crash: { category: label, source: label, confidence: checked, threads: [{ id: label, frames }], modules: [{ name: label, build_id: label }] },
+  session: { state: checked, end_reason: label },
+  lifecycle: { transition: checked },
+  navigation: { screen: label },
+  performance: { metric: label, value: checked, unit: label, method: label, period_ms: checked, coverage: checked },
+  network: { method: "method", route: "route", duration_ms: checked, status_code: checked, failure_category: label, request_bytes: checked, response_bytes: checked },
+  trace: { name: label, duration_ms: checked, status: checked, parent_span_id: checked },
+  log: { category: label, message: hidden },
+  flow: { instance_id: checked, definition: label, version: label, step: label, abandon_kind: checked },
+  custom: { name: label },
+  sdk: { name: label, value: checked }
+};
+const common = {
+  schema_version: checked, event_id: checked, event_type: checked, timestamp: checked,
+  sequence: checked, severity: checked, trace_id: checked, span_id: checked, session_id: checked,
+  application: { id: label, release: label, build: label, platform: label, environment: label },
+  sdk: { name: label, version: label }
+};
+const methods = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT"]);
+const attributeKeys = ["phase", "source", "reason"];
+const marker = "[redacted]";
+const limit = 256 * 1024;
+
+// Catalogs come from trusted local build metadata or server configuration.
+// Match the whole value at its specific path; never learn values from events.
+export function createPrivacyPolicy(catalog = {}) {
+  const allowed = new Map();
+  for (const [path, values] of Object.entries(catalog)) {
+    if (!Array.isArray(values) || values.length > 100 ||
+        !values.every(v => typeof v === "string" && Buffer.byteLength(v) <= 128)) {
+      throw new TypeError("invalid_privacy_catalog");
+    }
+    allowed.set(path, new Set(values));
+  }
+  return Object.freeze({ allows: (path, value) => allowed.get(path)?.has(value) === true });
+}
+
+const defaults = createPrivacyPolicy();
+class InvalidEvent extends Error {}
+function invalid() { throw new InvalidEvent(); }
+
+// SDK capture data may contain accessors. Only read own data properties.
+function field(object, key) {
+  if (!object || typeof object !== "object") invalid();
+  const desc = Object.getOwnPropertyDescriptor(object, key);
+  if (desc && !Object.hasOwn(desc, "value")) invalid();
+  return desc?.value;
+}
+
+export function filterForPersistence(event, policy = defaults) {
+  let nodes = 0;
+  function project(input, rule, path) {
+    if (++nodes > limit || input === null) invalid();
+    if (Array.isArray(rule)) {
+      if (!Array.isArray(input) || input.length > limit / 2) invalid();
+      const output = [];
+      for (let i = 0; i < input.length; i++) {
+        output.push(project(field(input, i), rule[0], path + "[]"));
+      }
+      return output;
+    }
+    if (typeof rule === "object") {
+      if (typeof input !== "object" || Array.isArray(input)) invalid();
+      const output = {};
+      for (const [key, child] of Object.entries(rule)) {
+        const value = field(input, key);
+        if (value !== undefined) output[key] = project(value, child, path ? path + "." + key : key);
+      }
+      return output;
+    }
+    if (rule === checked) {
+      if (typeof input === "boolean" || Number.isFinite(input)) return input;
+      if (typeof input !== "string" || input.length > limit) invalid();
+      return input;
+    }
+    if (typeof input !== "string") invalid();
+    if (rule === hidden) return marker;
+    if (rule === "method") return methods.has(input) ? input : "OTHER";
+    if (rule === "address") return /^0x[0-9a-f]{1,16}$/i.test(input) ? input : marker;
+    if (rule === "route") {
+      const route = input.split(/[?#]/, 1)[0];
+      return /^\/(?!\/)[^?#\\\s]*$/.test(route) && policy.allows(path, route) ? route : "/[redacted]";
+    }
+    return policy.allows(path, input) ? input : marker;
+  }
+
+  try {
+    const type = field(event, "event_type");
+    if (typeof type !== "string" || type.length > 64) return null;
+    const family = type.split(".")[0];
+    if (!Object.hasOwn(families, family)) return null;
+    const clean = project(event, { ...common, payload: families[family] }, "");
+    const attrs = field(event, "attributes");
+    if (attrs !== undefined) {
+      if (!attrs || typeof attrs !== "object" || Array.isArray(attrs)) return null;
+      for (const key of attributeKeys) {
+        const value = field(attrs, key);
+        if (typeof value === "string" && policy.allows("attributes." + key, value)) {
+          (clean.attributes ??= {})[key] = value;
+        }
+      }
+    }
+    const crumbs = field(event, "breadcrumbs");
+    if (crumbs !== undefined) {
+      if (!Array.isArray(crumbs) || crumbs.length > 100) return null;
+      for (let i = 0; i < crumbs.length; i++) {
+        const crumb = field(crumbs, i);
+        const name = field(crumb, "name");
+        if (typeof name === "string" && policy.allows("breadcrumbs[].name", name)) {
+          (clean.breadcrumbs ??= []).push({ name });
+        }
+      }
+    }
+    if (validateTelemetryEvent(clean).length || Buffer.byteLength(JSON.stringify(clean)) > limit) return null;
+    return clean;
+  } catch (error) {
+    if (error instanceof InvalidEvent) return null;
+    throw new Error("privacy_filter_failed");
+  }
+}
+
+export async function persistFilteredEvent(event, policy, write) {
+  const clean = filterForPersistence(event, policy);
+  if (!clean) return false;
+  try {
+    await write(clean);
+  } catch {
+    throw new Error("persistence_failed");
+  }
+  return true;
+}
+
+// Executable SDK queue boundary. Remote config may disable collection.
+export async function enqueueSdkEvent(event, { localConsent, remoteEnabled, policy, enqueue }) {
+  if (localConsent !== true || remoteEnabled === false) return "collection_disabled";
+  return await persistFilteredEvent(event, policy, enqueue) ? "queued" : "invalid_event";
+}

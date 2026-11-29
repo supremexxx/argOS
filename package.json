@@ -1,0 +1,21 @@
+{
+  "name": "argos",
+  "version": "0.0.0-development",
+  "private": true,
+  "description": "Executable protocol-contract checks for argOS.",
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "test": "node --test protocol/contracts/v1/*.test.mjs",
+    "test:interop": "node --test tests/conformance/roundtrip.test.mjs",
+    "test:durability": "node --test tests/ack-storage/durability.test.mjs",
+    "check": "node scripts/check-repository.mjs"
+  },
+  "devDependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "pg": "8.23.1"
+  }
+}
