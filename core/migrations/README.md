@@ -79,3 +79,5 @@ Migration 11 adds encrypted TOTP factors, replay and rate-limit state, and crede
 Migration 12 adds token scopes for job cancellation and replay and preserves existing token permissions.
 
 Migration 13 adds server-side management session records with hashed session and CSRF secrets, inactivity and absolute expiry, and a scoped source credential.
+
+Migration 14 adds per-user password hashes, random salts and bounded failed-attempt state.

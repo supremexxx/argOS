@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func TestLocalTokenCommands(t *testing.T) {
 	}
 	args := []string{"create", "-engine", "sqlite3", "-sqlite-path", path, "-project", project, "-user", user, "-expires", time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "-permissions", "events.read"}
 	var out bytes.Buffer
-	if err = run(ctx, args, func(string) string { return "" }, &out, 42); err != nil {
+	if err = run(ctx, args, func(string) string { return "" }, &out, nil, 42); err != nil {
 		t.Fatal(err)
 	}
 	var created struct {
@@ -51,14 +52,14 @@ func TestLocalTokenCommands(t *testing.T) {
 		t.Fatal(out.String(), err)
 	}
 	out.Reset()
-	if err = run(ctx, []string{"list", "-engine", "sqlite3", "-sqlite-path", path, "-project", project, "-user", user}, func(string) string { return "" }, &out, 42); err != nil {
+	if err = run(ctx, []string{"list", "-engine", "sqlite3", "-sqlite-path", path, "-project", project, "-user", user}, func(string) string { return "" }, &out, nil, 42); err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(out.Bytes(), []byte(created.Secret)) {
 		t.Fatal("list exposed token")
 	}
 	out.Reset()
-	if err = run(ctx, []string{"revoke", "-engine", "sqlite3", "-sqlite-path", path, "-project", project, "-token-id", created.ID}, func(string) string { return "" }, &out, 42); err != nil {
+	if err = run(ctx, []string{"revoke", "-engine", "sqlite3", "-sqlite-path", path, "-project", project, "-token-id", created.ID}, func(string) string { return "" }, &out, nil, 42); err != nil {
 		t.Fatal(err)
 	}
 	key := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
@@ -70,7 +71,7 @@ func TestLocalTokenCommands(t *testing.T) {
 	}
 	out.Reset()
 	enroll := []string{"mfa-enroll", "-engine", "sqlite3", "-sqlite-path", path, "-organization", org, "-user", user}
-	if err = run(ctx, enroll, env, &out, 42); err != nil {
+	if err = run(ctx, enroll, env, &out, nil, 42); err != nil {
 		t.Fatal(err)
 	}
 	var factor struct {
@@ -80,8 +81,16 @@ func TestLocalTokenCommands(t *testing.T) {
 		t.Fatal("enrollment output", err)
 	}
 	out.Reset()
-	if err = run(ctx, enroll, env, &out, 42); err == nil {
+	if err = run(ctx, enroll, env, &out, nil, 42); err == nil {
 		t.Fatal("duplicate MFA enrollment")
+	}
+	out.Reset()
+	passwordArgs := []string{"password-set", "-engine", "sqlite3", "-sqlite-path", path, "-user", user}
+	if err = run(ctx, passwordArgs, env, &out, strings.NewReader("a suitably unique passphrase 42\n"), 42); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out.Bytes(), []byte("suitably")) {
+		t.Fatal("password exposed")
 	}
 	var count int
 	if err = db.QueryRow("SELECT COUNT(*) FROM audit_logs WHERE actor='local-uid:42' AND action IN ('token.create','token.revoke')").Scan(&count); err != nil || count != 2 {

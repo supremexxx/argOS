@@ -19,6 +19,7 @@ import (
 
 	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/supremexxx/argOS/core/internal/identity"
 	"github.com/supremexxx/argOS/core/internal/platform"
 	"github.com/supremexxx/argOS/core/internal/storage/sqlstore"
 	"github.com/supremexxx/argOS/core/migrations"
@@ -26,13 +27,13 @@ import (
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-func run(ctx context.Context, args []string, getenv func(string) string, output io.Writer, uid int) error {
+func run(ctx context.Context, args []string, getenv func(string) string, output io.Writer, input io.Reader, uid int) error {
 	if len(args) == 0 {
-		return errors.New("expected create, list, revoke, mfa-enroll or mfa-reset")
+		return errors.New("expected create, list, revoke, mfa-enroll, mfa-reset or password-set")
 	}
 	operation := args[0]
-	if operation != "create" && operation != "list" && operation != "revoke" && operation != "mfa-enroll" && operation != "mfa-reset" {
-		return errors.New("expected create, list, revoke, mfa-enroll or mfa-reset")
+	if operation != "create" && operation != "list" && operation != "revoke" && operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" {
+		return errors.New("expected create, list, revoke, mfa-enroll, mfa-reset or password-set")
 	}
 	flags := flag.NewFlagSet("argos-token "+operation, flag.ContinueOnError)
 	engine := flags.String("engine", "", "sqlite3 or postgres")
@@ -46,7 +47,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || (operation != "mfa-enroll" && operation != "mfa-reset" && !uuid.MatchString(*project)) || ((operation == "mfa-enroll" || operation == "mfa-reset") && !uuid.MatchString(*org)) || (operation != "revoke" && !uuid.MatchString(*user)) || (operation == "revoke" && !uuid.MatchString(*tokenID)) {
+	if flags.NArg() != 0 || (operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && !uuid.MatchString(*project)) || ((operation == "mfa-enroll" || operation == "mfa-reset") && !uuid.MatchString(*org)) || (operation != "revoke" && !uuid.MatchString(*user)) || (operation == "revoke" && !uuid.MatchString(*tokenID)) {
 		return errors.New("valid project and member or token UUID required")
 	}
 	var expires time.Time
@@ -104,6 +105,27 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	}
 	actor := fmt.Sprintf("local-uid:%d", uid)
 	switch operation {
+	case "password-set":
+		if input == nil {
+			return errors.New("password input required")
+		}
+		data, err := io.ReadAll(io.LimitReader(input, 1027))
+		if err != nil || len(data) > 1026 {
+			return errors.New("invalid password input")
+		}
+		password := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+		hasher, err := identity.NewPasswordHasher(2)
+		if err != nil {
+			return err
+		}
+		service, err := sqlstore.NewPasswords(db, hasher)
+		if err != nil {
+			return err
+		}
+		if err = service.Set(ctx, *user, actor, password); err != nil {
+			return fmt.Errorf("password update failed: %s", platform.Public(err))
+		}
+		return json.NewEncoder(output).Encode(map[string]string{"user_id": *user, "status": "updated"})
 	case "mfa-reset":
 		key, err := base64.RawStdEncoding.Strict().DecodeString(getenv("ARGOS_MFA_KEY"))
 		if err != nil || len(key) != 32 {
@@ -157,7 +179,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	}
 }
 func main() {
-	if err := run(context.Background(), os.Args[1:], os.Getenv, os.Stdout, os.Getuid()); err != nil {
+	if err := run(context.Background(), os.Args[1:], os.Getenv, os.Stdout, os.Stdin, os.Getuid()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

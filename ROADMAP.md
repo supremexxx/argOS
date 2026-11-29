@@ -46,3 +46,5 @@ FND-009: a deny-by-default role, scope, token, MFA and reauthentication policy c
 Job cancellation and replay are exposed through the management server with transactional token, grant, role, MFA and audit checks. Other resource operations, browser sessions, passkeys and the full FND-009 acceptance matrix remain open.
 
 Management session storage supports hashed secrets, inactivity and absolute expiry, CSRF verification, rotation and revocation. Browser login, cookie transport, Origin checks, MFA elevation and management-route integration remain open.
+
+Password storage and verification now use bounded Argon2id hashing, per-account failed-attempt limits and session revocation on password changes. Browser login, cookie transport, Origin checks, MFA elevation and management-route integration remain open.
