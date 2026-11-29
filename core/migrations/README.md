@@ -77,3 +77,5 @@ Migration 10 adds a bounded public error classification to failed jobs. Raw erro
 Migration 11 adds encrypted TOTP factors, replay and rate-limit state, and credential-bound MFA evidence. The encryption key is supplied outside the database.
 
 Migration 12 adds token scopes for job cancellation and replay and preserves existing token permissions.
+
+Migration 13 adds server-side management session records with hashed session and CSRF secrets, inactivity and absolute expiry, and a scoped source credential.

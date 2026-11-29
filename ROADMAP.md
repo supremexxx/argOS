@@ -44,3 +44,5 @@ Initial similarity search provides bounded, project-scoped, explainable suggesti
 FND-009: a deny-by-default role, scope, token, MFA and reauthentication policy contract has matrix tests. The live management endpoint enforces token scopes, active grants and resource existence. The management read path now derives role and token context from the database and requires token-bound TOTP proof for administrator and owner grants. Other identity flows, resource APIs, sensitive-action audit, stream revocation, MFA key rotation and passkeys remain open.
 
 Job cancellation and replay are exposed through the management server with transactional token, grant, role, MFA and audit checks. Other resource operations, browser sessions, passkeys and the full FND-009 acceptance matrix remain open.
+
+Management session storage supports hashed secrets, inactivity and absolute expiry, CSRF verification, rotation and revocation. Browser login, cookie transport, Origin checks, MFA elevation and management-route integration remain open.
