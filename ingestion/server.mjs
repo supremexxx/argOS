@@ -1,0 +1,62 @@
+import { createServer } from "node:https";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { ingestForAck } from "../protocol/contracts/v1/wire-envelope.mjs";
+import { openStorage } from "./storage.mjs";
+
+function onlyHeader(request, name) {
+  let count=0;
+  for (let i=0; i<request.rawHeaders.length; i+=2) if (request.rawHeaders[i].toLowerCase()===name) count++;
+  return count===1 ? request.headers[name] : null;
+}
+function respond(response,status,body) {
+  response.writeHead(status,{ "content-type":"application/json", "cache-control":"no-store", "x-content-type-options":"nosniff" });
+  response.end(JSON.stringify(body ?? {error:status===401 ? "unauthorized" : "request_failed"}));
+}
+export function createIngestionHandler(storage) {
+  if (!storage || typeof storage.resolve !== "function" || typeof storage.commit !== "function") throw new TypeError("invalid storage");
+  let active=0;
+  return async (req,res) => {
+    res.on("error",()=>{});
+    if (!req.socket.encrypted) return respond(res,403);
+    if (req.url !== "/api/ingest/v1/envelopes") return respond(res,404);
+    if (req.method !== "POST") { res.setHeader("allow","POST"); return respond(res,405); }
+    const authorization=onlyHeader(req,"authorization");
+    if (typeof authorization!=="string" || !authorization.startsWith("Bearer ")) return respond(res,401);
+    if (active >= 16) { res.setHeader("retry-after","2"); return respond(res,503); }
+    active++;
+    try {
+      let scope;
+      try { scope=await storage.resolve(authorization.slice(7)); } catch { return respond(res,503); }
+      if (!scope) return respond(res,401);
+      const type=onlyHeader(req,"content-type");
+      if (type!=="application/json") return respond(res,415);
+      const headers=req.rawHeaders.filter((_,i)=>i%2===0).map(x=>x.toLowerCase());
+      if (headers.filter(x=>x==="content-encoding").length>1) return respond(res,415);
+      const encoding=req.headers["content-encoding"] ?? "identity";
+      const result=await ingestForAck(req,{ projectId:scope.project_id, encoding, commitEvent:(_project,event)=>storage.commit(scope,event) });
+      respond(res,result.status,result.body);
+    } catch { if (!res.headersSent && !res.destroyed) respond(res,503); }
+    finally { active--; }
+  };
+}
+
+export async function startIngestion({engine,sqlitePath,connectionString,certPath,keyPath,host="127.0.0.1",port=8444}) {
+  if (!certPath || !keyPath) throw new Error("TLS certificate and key are required");
+  const tls={cert:readFileSync(certPath),key:readFileSync(keyPath),minVersion:"TLSv1.2"};
+  const storage=await openStorage({engine,sqlitePath,connectionString});
+  const server=createServer(tls,createIngestionHandler(storage));
+  server.requestTimeout=15000; server.headersTimeout=10000; server.keepAliveTimeout=5000; server.maxConnections=128;
+  try { await new Promise((resolve,reject)=>{ server.once("error",reject); server.listen(port,host,resolve); }); }
+  catch(error) { await storage.close(); throw error; }
+  server.on("close",()=>{ void storage.close(); });
+  return server;
+}
+if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+  const port=Number(process.env.ARGOS_INGEST_PORT ?? 8444);
+  if (!Number.isInteger(port) || port<1 || port>65535) throw new Error("invalid port");
+  try {
+    const server=await startIngestion({ engine:process.env.ARGOS_ENGINE, sqlitePath:process.env.ARGOS_SQLITE_PATH, connectionString:process.env.ARGOS_DATABASE_URL, certPath:process.env.ARGOS_TLS_CERT, keyPath:process.env.ARGOS_TLS_KEY, host:process.env.ARGOS_INGEST_HOST ?? "127.0.0.1", port });
+    for (const signal of ["SIGINT","SIGTERM"]) process.once(signal,()=>server.close());
+  } catch { console.error("ingestion startup failed"); process.exitCode=1; }
+}

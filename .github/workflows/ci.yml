@@ -38,6 +38,7 @@ jobs:
       - run: npm test
       - run: npm run check
       - run: npm run test:durability
+      - run: npm run test:ingestion
 
   sdk-interop:
     name: Cross-SDK wire fixtures

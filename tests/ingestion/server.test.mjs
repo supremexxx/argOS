@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { request } from "node:https";
+import { Readable } from "node:stream";
+import { EventEmitter } from "node:events";
+import { DatabaseSync } from "node:sqlite";
+import { gzipSync } from "node:zlib";
+import { Client } from "pg";
+import test from "node:test";
+import { startIngestion, createIngestionHandler } from "../../ingestion/server.mjs";
+import { openStorage } from "../../ingestion/storage.mjs";
+import { filterForPersistence } from "../../protocol/contracts/v1/privacy.mjs";
+import envelope from "../../protocol/fixtures/v1/valid-error-envelope.json" with { type: "json" };
+
+const org="00000000-0000-4000-8000-000000000001", project="00000000-0000-4000-8000-000000000002", env="00000000-0000-4000-8000-000000000003", key="00000000-0000-4000-8000-000000000004";
+const names=["001_foundation","002_job_attempts","003_log_retention","004_log_trace","005_span_sources","006_log_span","007_error_similarity","008_token_permissions","009_job_priority","010_job_diagnostic","011_mfa","012_job_permissions","013_management_sessions","014_passwords","015_collection_scope"];
+
+for (const engine of ["sqlite3","postgres"]) test(`${engine} ingestion HTTPS to durable scoped ACK`, async t => {
+  const dir=await mkdtemp("/tmp/argos-ingest-"); let pgCtl, client, db, server;
+  t.after(async()=>{ if(server) await new Promise(resolve=>server.close(resolve)); if(client) await client.end(); if(db) db.close(); if(pgCtl) pgCtl("stop","-m","fast"); await rm(dir,{recursive:true,force:true}); });
+  let connectionString, sqlitePath=join(dir,"data.db");
+  if(engine==="postgres") {
+    const bin=execFileSync("pg_config",["--bindir"],{encoding:"utf8"}).trim();
+    const run=(tool,args)=>execFileSync(join(bin,tool),args,{timeout:60000,stdio:"pipe"});
+    const data=join(dir,"cluster"); run("initdb",["-D",data,"-U","argos_test","-A","trust","--no-locale","-E","UTF8"]);
+    pgCtl=(...args)=>run("pg_ctl",["-D",data,"-w","-l",join(dir,"pg.log"),...args]);
+    pgCtl("start","-o",`-h '' -k ${dir} -p 15432 -c fsync=on -c synchronous_commit=on`);
+    connectionString=`postgresql://argos_test@localhost:15432/postgres?host=${encodeURIComponent(dir)}`;
+    client=new Client({connectionString}); await client.connect();
+  } else { db=new DatabaseSync(sqlitePath); db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL"); }
+  const dialect=engine==="sqlite3"?"sqlite":"postgres";
+  async function run(sql,args=[]) { if(db) return db.prepare(sql.replace(/\$(\d+)/g,"?$1")).all(...args); return (await client.query(sql,args)).rows; }
+  if(db) db.exec("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,checksum TEXT NOT NULL)"); else await client.query("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,checksum TEXT NOT NULL)");
+  for(const [index,name] of names.entries()) {
+    const text=await readFile(new URL(`../../core/migrations/${dialect}/${name}.sql`,import.meta.url),"utf8");
+    if(db) db.exec(text); else await client.query(text);
+    await run("INSERT INTO schema_migrations VALUES($1,$2)",[index+1,createHash("sha256").update(text).digest("hex")]);
+  }
+  const secretBytes=randomBytes(32), secret="argos_ingest_"+secretBytes.toString("base64url"), fingerprint=createHash("sha256").update(secretBytes).digest();
+  await run("INSERT INTO organizations VALUES($1,'org')",[org]);
+  await run("INSERT INTO projects VALUES($1,$2,'project')",[project,org]);
+  await run("INSERT INTO environments(project_id,environment_id,name) VALUES($1,$2,'prod')",[project,env]);
+  await run("INSERT INTO credentials(org_id,credential_id,project_id,kind,fingerprint,expires_at) VALUES($1,$2,$3,'ingestion',$4,$5)",[org,key,project,fingerprint,Date.now()*1000+3600e6]);
+  await run("INSERT INTO collection_key_scopes VALUES($1,$2,$3,$4)",[org,key,project,env]);
+  const cert=join(dir,"cert.pem"), tlsKey=join(dir,"key.pem");
+  execFileSync("openssl",["req","-x509","-newkey","rsa:2048","-nodes","-keyout",tlsKey,"-out",cert,"-subj","/CN=localhost","-days","1"],{stdio:"ignore"});
+  server=await startIngestion({engine,sqlitePath,connectionString,certPath:cert,keyPath:tlsKey,port:0});
+  const send=(body,opts={})=>new Promise((resolve,reject)=>{
+    const req=request({host:"127.0.0.1",port:server.address().port,path:opts.path??"/api/ingest/v1/envelopes",method:"POST",rejectUnauthorized:false,headers:{"content-type":"application/json",authorization:"Bearer "+(opts.secret??secret),...(opts.gzip?{"content-encoding":"gzip"}:{})}},res=>{let chunks=[];res.on("data",x=>chunks.push(x));res.on("end",()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks).toString())}));});
+    req.on("error",reject); req.end(opts.gzip?gzipSync(body):body);
+  });
+  const body=Buffer.from(JSON.stringify(envelope));
+  assert.equal((await send(body,{secret:"argos_bad"})).status,401);
+  const first=await send(body,{gzip:true}); assert.equal(first.status,200); assert.equal(first.body.results[0].status,"accepted");
+  assert.equal((await send(body)).body.results[0].status,"duplicate");
+  const changed=structuredClone(envelope); changed.events[0].severity="fatal";
+  assert.equal((await send(Buffer.from(JSON.stringify(changed)))).body.results[0].code,"id_conflict");
+  const [stored]=await run("SELECT e.environment_id,p.body FROM events e JOIN event_payloads p ON p.project_id=e.project_id AND p.event_id=e.event_id WHERE e.project_id=$1",[project]);
+  assert.equal(stored.environment_id,env); assert(!stored.body.includes(envelope.events[0].payload.message));
+  assert.equal(Number((await run("SELECT COUNT(*) AS n FROM jobs WHERE project_id=$1",[project]))[0].n),1);
+  assert.equal((await send(Buffer.from('{"events":'))).status,400);
+  assert.equal((await send(Buffer.alloc(5*1024*1024+1,32))).status,413);
+  assert.equal((await send(body,{path:"/api/ingest/v1/envelopes?project=elsewhere"})).status,404);
+  const precise=structuredClone(envelope); precise.events[0].event_id="00000000-0000-4000-8000-000000000013"; precise.events[0].timestamp="2024-01-02T03:04:05.123456Z";
+  assert.equal((await send(Buffer.from(JSON.stringify(precise)))).body.results[0].status,"accepted");
+  assert.equal(Number((await run("SELECT occurred_at FROM events WHERE event_id=$1",[precise.events[0].event_id]))[0].occurred_at),Date.parse("2024-01-02T03:04:05.123Z")*1000+456);
+  const partial=structuredClone(envelope), invalid=structuredClone(envelope.events[0]);
+  partial.events[0].event_id="00000000-0000-4000-8000-000000000011";
+  invalid.event_id="00000000-0000-4000-8000-000000000012"; delete invalid.payload;
+  partial.events.push(invalid);
+  const partialReply=await send(Buffer.from(JSON.stringify(partial)));
+  assert.deepEqual(partialReply.body.results.map(x=>x.status),["accepted","rejected_permanent"]);
+  assert.equal(Number((await run("SELECT COUNT(*) AS n FROM events WHERE event_id=$1",[invalid.event_id]))[0].n),0);
+  const race=structuredClone(envelope); race.events[0].event_id="00000000-0000-4000-8000-000000000010";
+  const outcomes=await Promise.all([send(Buffer.from(JSON.stringify(race))),send(Buffer.from(JSON.stringify(race)))]);
+  assert.deepEqual(outcomes.map(x=>x.body.results[0].status).sort(),["accepted","duplicate"]);
+  const otherEnv="00000000-0000-4000-8000-000000000005", otherKey="00000000-0000-4000-8000-000000000006", otherBytes=randomBytes(32), otherSecret="argos_ingest_"+otherBytes.toString("base64url");
+  await run("INSERT INTO environments(project_id,environment_id,name) VALUES($1,$2,'staging')",[project,otherEnv]);
+  await run("INSERT INTO credentials(org_id,credential_id,project_id,kind,fingerprint,expires_at) VALUES($1,$2,$3,'ingestion',$4,$5)",[org,otherKey,project,createHash("sha256").update(otherBytes).digest(),Date.now()*1000+3600e6]);
+  await run("INSERT INTO collection_key_scopes VALUES($1,$2,$3,$4)",[org,otherKey,project,otherEnv]);
+  assert.equal((await send(body,{secret:otherSecret})).body.results[0].code,"id_conflict");
+  const storage=await openStorage({engine,sqlitePath,connectionString});
+  try {
+    const scope=await storage.resolve(secret);
+    await run("UPDATE credentials SET revoked_at=$1 WHERE credential_id=$2",[Date.now()*1000,key]);
+    const late=structuredClone(envelope.events[0]); late.event_id="00000000-0000-4000-8000-000000000014";
+    await assert.rejects(async()=>storage.commit(scope,filterForPersistence(late)));
+    assert.equal(Number((await run("SELECT COUNT(*) AS n FROM events WHERE event_id=$1",[late.event_id]))[0].n),0);
+  } finally { await storage.close(); }
+  assert.equal((await send(body)).status,401);
+});
+
+test("ingestion bounds simultaneous requests before database resolution", async () => {
+  let release;
+  const wait = new Promise(resolve => { release=resolve; });
+  const handler=createIngestionHandler({resolve:async()=>{await wait;return null;},commit:()=>{throw Error("unexpected");}});
+  const responses=[];
+  function call() {
+    const req=Readable.from([]); req.socket={encrypted:true}; req.method="POST"; req.url="/api/ingest/v1/envelopes";
+    req.rawHeaders=["Authorization","Bearer argos_ingest_test"]; req.headers={authorization:"Bearer argos_ingest_test"};
+    const res=new EventEmitter(); res.headersSent=false; res.setHeader=()=>{}; res.writeHead=(status)=>{res.status=status;res.headersSent=true;}; res.end=()=>{};
+    responses.push(res); return handler(req,res);
+  }
+  const pending=Array.from({length:16},call); await call();
+  assert.equal(responses[16].status,503); release(); await Promise.all(pending);
+  assert(responses.slice(0,16).every(res=>res.status===401));
+});
