@@ -62,6 +62,32 @@ func TestLocalTokenCommands(t *testing.T) {
 	if err = run(ctx, []string{"revoke", "-engine", "sqlite3", "-sqlite-path", path, "-project", project, "-token-id", created.ID}, func(string) string { return "" }, &out, nil, 42); err != nil {
 		t.Fatal(err)
 	}
+	environmentID := "00000000-0000-4000-8000-000000000005"
+	if _, err = db.Exec("INSERT INTO environments(project_id,environment_id,name) VALUES($1,$2,'prod')", project, environmentID); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err = run(ctx, []string{"collection-create", "-engine", "sqlite3", "-sqlite-path", path, "-project", project, "-environment", environmentID, "-expires", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, func(string) string { return "" }, &out, nil, 42); err != nil {
+		t.Fatal(err)
+	}
+	var collection struct {
+		ID     string `json:"id"`
+		Secret string `json:"secret"`
+	}
+	if err = json.Unmarshal(out.Bytes(), &collection); err != nil || collection.ID == "" || !strings.HasPrefix(collection.Secret, "argos_ingest_") {
+		t.Fatal(out.String(), err)
+	}
+	out.Reset()
+	if err = run(ctx, []string{"collection-list", "-engine", "sqlite3", "-sqlite-path", path, "-project", project}, func(string) string { return "" }, &out, nil, 42); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(collection.ID)) || bytes.Contains(out.Bytes(), []byte(collection.Secret)) {
+		t.Fatal("unsafe collection list", out.String())
+	}
+	out.Reset()
+	if err = run(ctx, []string{"collection-revoke", "-engine", "sqlite3", "-sqlite-path", path, "-project", project, "-token-id", collection.ID}, func(string) string { return "" }, &out, nil, 42); err != nil {
+		t.Fatal(err)
+	}
 	key := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	env := func(name string) string {
 		if name == "ARGOS_MFA_KEY" {

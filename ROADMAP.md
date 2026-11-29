@@ -41,6 +41,8 @@ FND-008: database-backed claims, fenced leases, attempts, expiry recovery and tr
 
 Initial similarity search provides bounded, project-scoped, explainable suggestions from existing grouped errors. Technical context includes platform and SDK name; candidate calibration and UI integration remain open. The TLS management server exposes read-only suggestions with project-scoped tokens and intersected member grants. Local audited creation, listing and revocation of scoped tokens are available. Remote token management, first-owner provisioning and the broader authorization model remain open.
 
+Collection credentials are generated and revoked through audited local commands. Database-backed resolution binds each key to a project and environment, rejects expired or revoked credentials, and the scoped event write rechecks the credential transactionally. An ingestion HTTP endpoint and production privacy adapter remain open.
+
 FND-009: a deny-by-default role, scope, token, MFA and reauthentication policy contract has matrix tests. The live management endpoint enforces token scopes, active grants and resource existence. The management read path now derives role and token context from the database and requires credential-bound TOTP proof for administrator and owner grants. Other identity flows, resource APIs, sensitive-action audit, stream revocation, MFA key rotation and passkeys remain open.
 
 Job cancellation and replay are exposed through the management server with transactional token, grant, role, MFA and audit checks. Other resource operations, full browser identity lifecycle, passkeys and the full FND-009 acceptance matrix remain open.

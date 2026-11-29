@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/supremexxx/argOS/core/internal/events"
+	"github.com/supremexxx/argOS/core/internal/identity"
 	"github.com/supremexxx/argOS/core/internal/ingestion"
 	"github.com/supremexxx/argOS/core/internal/platform"
 	"github.com/supremexxx/argOS/core/internal/privacy"
@@ -44,6 +45,18 @@ func dbError(ctx context.Context, err error) error {
 	return platform.Unavailable
 }
 func (s *Store) StoreAndEnqueue(ctx context.Context, project platform.Project, e privacy.Canonical) (ingestion.Commit, error) {
+	return s.storeAndEnqueue(ctx, project, "", "", e)
+}
+
+// StoreAndEnqueueScoped binds persistence to a live collection credential.
+func (s *Store) StoreAndEnqueueScoped(ctx context.Context, collector identity.Collector, e privacy.Canonical) (ingestion.Commit, error) {
+	if !collector.Valid() || collector.Environment == "" {
+		return 0, platform.Unauthorized
+	}
+	return s.storeAndEnqueue(ctx, collector.Project, collector.Environment, collector.KeyID, e)
+}
+
+func (s *Store) storeAndEnqueue(ctx context.Context, project platform.Project, environment, credential string, e privacy.Canonical) (ingestion.Commit, error) {
 	if project == "" || e.ID == "" || e.Kind == "" {
 		return 0, platform.Validation
 	}
@@ -66,8 +79,32 @@ func (s *Store) StoreAndEnqueue(ctx context.Context, project platform.Project, e
 		return 0, dbError(ctx, err)
 	}
 	defer tx.Rollback()
+	if credential != "" {
+		// Serialize against revocation; PostgreSQL rechecks the predicate after
+		// acquiring the row lock and SQLite serializes writers.
+		result, err := tx.ExecContext(ctx, `UPDATE credentials SET revoked_at=revoked_at WHERE project_id=$1 AND credential_id=$2 AND kind='ingestion' AND revoked_at IS NULL AND expires_at>$3 AND EXISTS (SELECT 1 FROM collection_key_scopes sc WHERE sc.org_id=credentials.org_id AND sc.credential_id=credentials.credential_id AND sc.project_id=credentials.project_id AND sc.environment_id=$4)`, project, credential, time.Now().UTC().UnixMicro(), environment)
+		if err != nil {
+			return 0, dbError(ctx, err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return 0, dbError(ctx, err)
+		}
+		if n != 1 {
+			return 0, platform.Unauthorized
+		}
+		// The lock may have waited; check expiry again after acquiring it.
+		var current int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM credentials WHERE project_id=$1 AND credential_id=$2 AND revoked_at IS NULL AND expires_at>$3`, project, credential, time.Now().UTC().UnixMicro()).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, platform.Unauthorized
+		}
+		if err != nil {
+			return 0, dbError(ctx, err)
+		}
+	}
 	received := s.clock.Now().UTC()
-	insert, err := tx.ExecContext(ctx, "INSERT INTO event_dedup(project_id,event_id,digest,received_at,expires_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(project_id,event_id) DO NOTHING", project, storageID, digest[:], received.UnixMicro(), received.Add(8*24*time.Hour).UnixMicro())
+	insert, err := tx.ExecContext(ctx, "INSERT INTO event_dedup(project_id,event_id,digest,received_at,expires_at,environment_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id,event_id) DO NOTHING", project, storageID, digest[:], received.UnixMicro(), received.Add(8*24*time.Hour).UnixMicro(), nullableEnvironment(environment))
 	if err != nil {
 		return 0, dbError(ctx, err)
 	}
@@ -85,9 +122,23 @@ func (s *Store) StoreAndEnqueue(ctx context.Context, project platform.Project, e
 		if !hmac.Equal(old, digest[:]) {
 			return 0, platform.Conflict
 		}
+		if credential != "" {
+			var stored sql.NullString
+			err = tx.QueryRowContext(ctx, "SELECT environment_id FROM event_dedup WHERE project_id=$1 AND event_id=$2", project, storageID).Scan(&stored)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && (!stored.Valid || stored.String != environment)) {
+				return 0, platform.Conflict
+			}
+			if err != nil {
+				return 0, dbError(ctx, err)
+			}
+		}
 		outcome = ingestion.PreviouslyCommitted
 	} else {
-		_, err = tx.ExecContext(ctx, "INSERT INTO events(project_id,event_id,wire_id,event_type,schema_version,sdk_name,occurred_at,received_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", project, storageID, e.ID, e.Kind, identity.Version, identity.SDK.Name, identity.Timestamp.UnixMicro(), received.UnixMicro())
+		var env any
+		if environment != "" {
+			env = environment
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO events(project_id,event_id,wire_id,event_type,schema_version,sdk_name,occurred_at,received_at,environment_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", project, storageID, e.ID, e.Kind, identity.Version, identity.SDK.Name, identity.Timestamp.UnixMicro(), received.UnixMicro(), env)
 		if err != nil {
 			return 0, dbError(ctx, err)
 		}
@@ -199,4 +250,11 @@ func boolInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func nullableEnvironment(environment string) any {
+	if environment == "" {
+		return nil
+	}
+	return environment
 }

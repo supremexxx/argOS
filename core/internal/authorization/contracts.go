@@ -14,8 +14,8 @@ const (
 )
 
 type Resource struct {
-	Project  platform.Project
-	Kind, ID string
+	Project               platform.Project
+	Kind, ID, Environment string
 }
 
 // Authorizer takes server-resolved principals and resource scopes only.
@@ -35,7 +35,7 @@ func (CollectionAccess) Check(ctx context.Context, principal identity.Principal,
 	if !c.Valid() {
 		return platform.Unauthorized
 	}
-	if a != Ingest || c.Project != r.Project || r.Kind != "events" {
+	if a != Ingest || c.Project != r.Project || (c.Environment != "" && c.Environment != r.Environment) || r.Kind != "events" {
 		return platform.Forbidden
 	}
 	return nil

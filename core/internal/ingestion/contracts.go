@@ -18,7 +18,7 @@ const (
 // UnitOfWork stores the filtered event, dedup receipt and job in one local transaction.
 // A successful return asserts durable commit or a matching prior receipt within the project.
 type UnitOfWork interface {
-	StoreAndEnqueue(context.Context, platform.Project, privacy.Canonical) (Commit, error)
+	StoreAndEnqueueScoped(context.Context, identity.Collector, privacy.Canonical) (Commit, error)
 }
 type Result struct{ EventID, Status, Reason string }
 type IngestionService interface {
@@ -31,7 +31,7 @@ type Service struct {
 }
 
 func (s Service) Ingest(ctx context.Context, c identity.Collector, batch []privacy.Validated) ([]Result, error) {
-	if err := s.Access.Check(ctx, c, authorization.Ingest, authorization.Resource{Project: c.Project, Kind: "events"}); err != nil {
+	if err := s.Access.Check(ctx, c, authorization.Ingest, authorization.Resource{Project: c.Project, Environment: c.Environment, Kind: "events"}); err != nil {
 		return nil, platform.Public(err)
 	}
 	if len(batch) == 0 || len(batch) > 100 {
@@ -57,7 +57,7 @@ func (s Service) Ingest(ctx context.Context, c identity.Collector, batch []priva
 				r.Reason = "invalid_event"
 			}
 		} else if clean.ID == e.ID && clean.Kind == e.Kind && ctx.Err() == nil {
-			committed, err := s.Work.StoreAndEnqueue(ctx, c.Project, clean)
+			committed, err := s.Work.StoreAndEnqueueScoped(ctx, c, clean)
 			switch {
 			case err != nil && platform.Public(err) == platform.Conflict:
 				r.Status = "rejected_permanent"

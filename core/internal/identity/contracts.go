@@ -9,8 +9,9 @@ import (
 
 // Collector is built by the trusted key resolver, never decoded from client telemetry.
 type Collector struct {
-	Project platform.Project
-	KeyID   string
+	Project     platform.Project
+	KeyID       string
+	Environment string
 }
 
 func (c Collector) Valid() bool { return c.Project != "" && c.KeyID != "" }

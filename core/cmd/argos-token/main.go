@@ -29,17 +29,18 @@ var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 
 func run(ctx context.Context, args []string, getenv func(string) string, output io.Writer, input io.Reader, uid int) error {
 	if len(args) == 0 {
-		return errors.New("expected create, list, revoke, mfa-enroll, mfa-reset or password-set")
+		return errors.New("expected create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set")
 	}
 	operation := args[0]
-	if operation != "create" && operation != "list" && operation != "revoke" && operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" {
-		return errors.New("expected create, list, revoke, mfa-enroll, mfa-reset or password-set")
+	if operation != "create" && operation != "list" && operation != "revoke" && operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && operation != "collection-create" && operation != "collection-list" && operation != "collection-revoke" {
+		return errors.New("expected create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set")
 	}
 	flags := flag.NewFlagSet("argos-token "+operation, flag.ContinueOnError)
 	engine := flags.String("engine", "", "sqlite3 or postgres")
 	path := flags.String("sqlite-path", "", "existing SQLite database")
 	project := flags.String("project", "", "project UUID")
 	org := flags.String("organization", "", "organization UUID")
+	environment := flags.String("environment", "", "environment UUID")
 	user := flags.String("user", "", "member UUID")
 	tokenID := flags.String("token-id", "", "token UUID")
 	expiry := flags.String("expires", "", "expiry as RFC3339 timestamp")
@@ -47,12 +48,12 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || (operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && !uuid.MatchString(*project)) || ((operation == "mfa-enroll" || operation == "mfa-reset") && !uuid.MatchString(*org)) || (operation != "revoke" && !uuid.MatchString(*user)) || (operation == "revoke" && !uuid.MatchString(*tokenID)) {
+	if flags.NArg() != 0 || (operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && !uuid.MatchString(*project)) || ((operation == "mfa-enroll" || operation == "mfa-reset") && !uuid.MatchString(*org)) || (operation != "revoke" && operation != "collection-create" && operation != "collection-list" && operation != "collection-revoke" && !uuid.MatchString(*user)) || ((operation == "revoke" || operation == "collection-revoke") && !uuid.MatchString(*tokenID)) || (operation == "collection-create" && !uuid.MatchString(*environment)) {
 		return errors.New("valid project and member or token UUID required")
 	}
 	var expires time.Time
 	var err error
-	if operation == "create" {
+	if operation == "create" || operation == "collection-create" {
 		expires, err = time.Parse(time.RFC3339, *expiry)
 		if err != nil {
 			return errors.New("valid expiry required")
@@ -105,6 +106,38 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	}
 	actor := fmt.Sprintf("local-uid:%d", uid)
 	switch operation {
+	case "collection-create":
+		keys, err := sqlstore.NewCollectionKeys(db)
+		if err != nil {
+			return err
+		}
+		created, err := keys.Create(ctx, platform.Project(*project), *environment, actor, expires)
+		if err != nil {
+			return fmt.Errorf("collection key creation failed: %s", platform.Public(err))
+		}
+		if err = json.NewEncoder(output).Encode(created); err != nil {
+			return errors.New("collection key created but output failed; revoke it using its metadata")
+		}
+		return nil
+	case "collection-list":
+		keys, err := sqlstore.NewCollectionKeys(db)
+		if err != nil {
+			return err
+		}
+		list, err := keys.List(ctx, platform.Project(*project), 1000)
+		if err != nil {
+			return fmt.Errorf("collection key list failed: %s", platform.Public(err))
+		}
+		return json.NewEncoder(output).Encode(list)
+	case "collection-revoke":
+		keys, err := sqlstore.NewCollectionKeys(db)
+		if err != nil {
+			return err
+		}
+		if err = keys.Revoke(ctx, platform.Project(*project), *tokenID, actor); err != nil {
+			return fmt.Errorf("collection key revocation failed: %s", platform.Public(err))
+		}
+		return json.NewEncoder(output).Encode(map[string]string{"id": *tokenID, "status": "revoked"})
 	case "password-set":
 		if input == nil {
 			return errors.New("password input required")

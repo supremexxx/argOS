@@ -19,8 +19,8 @@ func (f filter) Filter(c context.Context, p platform.Project, e privacy.Validate
 
 type store func(context.Context, platform.Project, privacy.Canonical) (ingestion.Commit, error)
 
-func (s store) StoreAndEnqueue(c context.Context, p platform.Project, e privacy.Canonical) (ingestion.Commit, error) {
-	return s(c, p, e)
+func (s store) StoreAndEnqueueScoped(c context.Context, principal identity.Collector, e privacy.Canonical) (ingestion.Commit, error) {
+	return s(c, principal.Project, e)
 }
 
 func TestPartialResultsAfterCommit(t *testing.T) {
