@@ -1,0 +1,122 @@
+// argos-management serves the authenticated management API over TLS.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	_ "github.com/lib/pq"
+	_ "github.com/mattn/go-sqlite3"
+	"github.com/supremexxx/argOS/core/internal/bootstrap"
+	"github.com/supremexxx/argOS/core/internal/platform"
+	"github.com/supremexxx/argOS/core/migrations"
+)
+
+func run(ctx context.Context, args []string, getenv func(string) string) error {
+	flags := flag.NewFlagSet("argos-management", flag.ContinueOnError)
+	engine := flags.String("engine", "", "sqlite3 or postgres")
+	sqlitePath := flags.String("sqlite-path", "", "SQLite database path")
+	address := flags.String("listen", "127.0.0.1:8443", "management listen address")
+	cert := flags.String("tls-cert", "", "TLS certificate path")
+	key := flags.String("tls-key", "", "TLS private key path")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *cert == "" || *key == "" {
+		return errors.New("TLS certificate and key are required")
+	}
+	if _, err := tls.LoadX509KeyPair(*cert, *key); err != nil {
+		return errors.New("invalid TLS certificate or key")
+	}
+	var dsn string
+	switch *engine {
+	case "sqlite3":
+		if *sqlitePath == "" || *sqlitePath == ":memory:" {
+			return errors.New("a persistent SQLite path is required")
+		}
+		path, err := filepath.Abs(*sqlitePath)
+		if err != nil {
+			return err
+		}
+		u := url.URL{Scheme: "file", Path: path}
+		q := u.Query()
+		q.Set("_foreign_keys", "on")
+		q.Set("_journal_mode", "WAL")
+		q.Set("_synchronous", "FULL")
+		q.Set("_busy_timeout", "5000")
+		u.RawQuery = q.Encode()
+		dsn = u.String()
+	case "postgres":
+		dsn = getenv("ARGOS_DATABASE_URL")
+		if dsn == "" || *sqlitePath != "" {
+			return errors.New("ARGOS_DATABASE_URL is required for PostgreSQL")
+		}
+	default:
+		return errors.New("engine must be sqlite3 or postgres")
+	}
+	db, err := sql.Open(*engine, dsn)
+	if err != nil {
+		return errors.New("database configuration invalid")
+	}
+	defer db.Close()
+	if *engine == "sqlite3" {
+		db.SetMaxOpenConns(1)
+	}
+	if err = db.PingContext(ctx); err != nil {
+		return fmt.Errorf("database unavailable: %s", platform.Public(err))
+	}
+	if err = migrations.Apply(ctx, db, *engine); err != nil {
+		return fmt.Errorf("migration failed: %s", platform.Public(err))
+	}
+	handler, err := bootstrap.ManagementHandler(db, *engine)
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", *address)
+	if err != nil {
+		return errors.New("management listener unavailable")
+	}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	done := make(chan error, 1)
+	go func() { done <- server.ServeTLS(listener, *cert, *key) }()
+	select {
+	case err = <-done:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return errors.New("management server failed")
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err = server.Shutdown(shutdown); err != nil {
+			server.Close()
+			<-done
+			return errors.New("management shutdown failed")
+		}
+		err = <-done
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return errors.New("management server failed")
+		}
+		return nil
+	}
+}
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Getenv); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

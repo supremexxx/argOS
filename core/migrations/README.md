@@ -28,7 +28,7 @@ Each entry lists every physical column in definition order. A question mark mean
 | events | Immutable list metadata. Exactly one filtered body per event at commit. | `project_id:uuid`, `event_id:uuid`, `wire_id:label`, `event_type:label`, `schema_version:label`, `sdk_name:label`, `occurred_at:time`, `received_at:time`, `processed_at:time?`, `environment_id:uuid?`, `release_id:uuid?`, `session_id:uuid?`, `trace_id:trace?` |
 | event_payloads | Canonical filtered event JSON; removed with its metadata. | `project_id:uuid`, `event_id:uuid`, `body:json` |
 | event_dedup | Canonical receipt retained independently from event storage. | `project_id:uuid`, `event_id:uuid`, `digest:digest`, `received_at:time`, `expires_at:time` |
-| jobs | Project-local durable processing intent; lease times use storage time. | `project_id:uuid`, `job_id:uuid`, `job_type:label`, `idempotency_key:label`, `state:label`, `lease_until:time?`, `lease_owner:label?`, `fencing_token:count`, `next_attempt_at:time`, `attempt:count` |
+| jobs | Project-local durable processing intent; lease times use storage time. | `project_id:uuid`, `job_id:uuid`, `job_type:label`, `idempotency_key:label`, `state:label`, `lease_until:time?`, `lease_owner:label?`, `fencing_token:count`, `next_attempt_at:time`, `attempt:count`, `priority:integer` |
 | issues | Stable incident identity; status timeline is indexed. | `project_id:uuid`, `issue_id:uuid`, `status:label`, `updated_at:time` |
 | issue_fingerprints | Versioned strategy/signature mapping. Reconciliation references an audit entry from the same organization. | `project_id:uuid`, `strategy:label`, `version:label`, `signature:label`, `issue_id:uuid`, `org_id:uuid`, `audit_id:uuid` |
 | issue_occurrences | One active issue association per event. | `project_id:uuid`, `event_id:uuid`, `issue_id:uuid` |
@@ -42,8 +42,9 @@ Each entry lists every physical column in definition order. A question mark mean
 | metric_series | Metric, normalized dimensions and unit identify a series. | `project_id:uuid`, `series_id:uuid`, `metric:label`, `dimensions:dimensions`, `unit:label` |
 | metric_samples | Replay-safe sample contribution to a scoped series. | `project_id:uuid`, `series_id:uuid`, `sample_key:label`, `observed_at:time`, `value:real`, `population:count` |
 | metric_rollups | One mergeable histogram per series, resolution and UTC window. | `project_id:uuid`, `series_id:uuid`, `window_start:time`, `window_us:positive`, `population:count`, `total:real` |
+| span_sources | Associates a source event with one span projection. | `project_id:uuid`, `event_id:uuid`, `trace_id:trace`, `span_id:span` |
 | spans | Span identity and optional parent belong to the same trace. | `project_id:uuid`, `trace_id:trace`, `span_id:span`, `parent_span_id:span?`, `started_at:time`, `duration_us:count`, `reported_parent:span?` |
-| logs | Filtered log record with optional trace correlation. | `project_id:uuid`, `log_id:uuid`, `trace_id:trace?`, `occurred_at:time`, `severity:label`, `body:json` |
+| logs | Filtered log record with optional trace correlation. | `project_id:uuid`, `log_id:uuid`, `trace_id:trace?`, `occurred_at:time`, `severity:label`, `body:json`, `reported_trace_id:trace?`, `reported_span_id:span?` |
 | alert_rules | Versioned rule definition. | `project_id:uuid`, `rule_id:uuid`, `version:label`, `definition:json` |
 | alert_incidents | Single active incident per rule/condition; closure allows reopening. | `project_id:uuid`, `incident_id:uuid`, `rule_id:uuid`, `version:label`, `condition_key:label`, `opened_at:time`, `closed_at:time?` |
 | outbox | Unique delivery intent written in the transition transaction. | `project_id:uuid`, `outbox_id:uuid`, `incident_id:uuid`, `transition_key:label`, `created_at:time`, `payload:json` |
@@ -58,3 +59,15 @@ Each entry lists every physical column in definition order. A question mark mean
 - Run `go test -race -count=1 -tags=integration ./...` from `core/`. Tests use disposable databases. SQLite restores a coherent VACUUM snapshot; PostgreSQL restores a custom-format dump to a second private cluster. Query-plan tests check eligibility of the chronological events index (sequential scans are disabled for the tiny PostgreSQL fixture). Production scale and partition thresholds require measurements.
 
 Migration 2 adds the attempt counter with a zero default for existing jobs. Job leases use the database clock. The job retry policy provides bounded exponential equal jitter and a default budget of ten attempts. The initial default spans 2 to 300 seconds and can be configured per job type. A trusted Retry-After is a minimum up to 30 days. Failed tasks use the fenced attempt and the storage clock. Expired-lease recovery applies the policy independently per task in bounded batches scoped by project and type. Each conditional update commits separately, and the returned count includes successful updates if a later update fails. Worker scheduling and external effects remain open.
+
+Migration 3 removes a log projection when its source log event is deleted. Existing event and log rows are preserved during migration.
+
+Migration 4 retains the reported trace identifier for log projections, restores correlations for existing projected events, and resolves matching traces within the same project. A bounded reconciliation pass also repairs concurrent insert races.
+
+Migration 5 records the source event of each span and removes its projection when the source is deleted. Migration 6 retains reported log span IDs and exposes `logs_with_span` for project- and trace-scoped correlation, including late-arriving spans.
+
+Migration 7 adds a project-scoped index on the filtered error type in event payloads for similarity candidate selection.
+
+Migration 8 adds explicit permission scopes for management tokens. A scope is effective only alongside the token owner’s matching unrevoked project grant.
+
+Migration 9 adds a priority from 0 to 100 with default 0 for existing jobs. Ready jobs gain one priority point per minute since their next-attempt time within their project and job type.

@@ -70,7 +70,7 @@ func TestMigrationRestoreAndPlan(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if m.number("SELECT COUNT(*) FROM schema_migrations") != 2 {
+			if m.number("SELECT COUNT(*) FROM schema_migrations") != 9 {
 				t.Fatal("replay")
 			}
 			m.ok("INSERT INTO organizations VALUES($1,'restore')", key("org"))
@@ -259,8 +259,8 @@ func TestRelationalModel(t *testing.T) {
 				m.ok("INSERT INTO spans VALUES($1,$2,$3,NULL,10,1,NULL)", a, trace, span)
 				m.reject("INSERT INTO spans VALUES($1,$2,$3,NULL,10,1,NULL)", b, trace, span)
 				m.reject("INSERT INTO spans VALUES($1,$2,$3,$3,10,1,NULL)", a, trace, strings.Repeat("c", 16))
-				m.ok("INSERT INTO logs VALUES($1,$2,$3,10,'info','{}')", a, key("log"), trace)
-				m.reject("INSERT INTO logs VALUES($1,$2,$3,10,'info','{}')", b, key("log"), trace)
+				m.ok("INSERT INTO logs(project_id,log_id,trace_id,occurred_at,severity,body) VALUES($1,$2,$3,10,'info','{}')", a, key("log"), trace)
+				m.reject("INSERT INTO logs(project_id,log_id,trace_id,occurred_at,severity,body) VALUES($1,$2,$3,10,'info','{}')", b, key("log"), trace)
 			})
 			t.Run("receipt lifetime payload and job constraints", func(t *testing.T) {
 				m.t = t

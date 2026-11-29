@@ -35,7 +35,7 @@ func TestDomainImports(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(filepath.ToSlash(rel), "storage/") {
+		if strings.HasPrefix(filepath.ToSlash(rel), "storage/") || strings.HasPrefix(filepath.ToSlash(rel), "bootstrap/") || strings.HasPrefix(filepath.ToSlash(rel), "transport/") {
 			return nil
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)

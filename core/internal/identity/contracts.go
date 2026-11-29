@@ -26,7 +26,11 @@ type Principal interface{ serverPrincipal() }
 
 func (Collector) serverPrincipal() {}
 
-type Member struct{ UserID string }
+type Member struct {
+	UserID         string
+	CredentialID   string
+	OrganizationID string
+}
 
 func (Member) serverPrincipal() {}
 

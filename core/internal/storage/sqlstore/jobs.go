@@ -14,9 +14,10 @@ import (
 
 // JobStore uses the database's clock for all lease decisions.
 type JobStore struct {
-	db     *sql.DB
-	now    string
-	sqlite bool
+	db        *sql.DB
+	now       string
+	sqlite    bool
+	eventType string
 }
 
 func NewJobStore(db *sql.DB, engine string) (*JobStore, error) {
@@ -25,12 +26,25 @@ func NewJobStore(db *sql.DB, engine string) (*JobStore, error) {
 	}
 	switch engine {
 	case "sqlite3":
-		return &JobStore{db, "CAST((julianday('now') - 2440587.5) * 86400000000 AS INTEGER)", true}, nil
+		return &JobStore{db: db, now: "CAST((julianday('now') - 2440587.5) * 86400000000 AS INTEGER)", sqlite: true}, nil
 	case "postgres":
-		return &JobStore{db, "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000 AS BIGINT)", false}, nil
+		return &JobStore{db: db, now: "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000 AS BIGINT)"}, nil
 	default:
 		return nil, platform.Validation
 	}
+}
+
+// NewEventJobStore limits process_event claims to a supported event type.
+func NewEventJobStore(db *sql.DB, engine, eventType string) (*JobStore, error) {
+	if eventType == "" {
+		return nil, platform.Validation
+	}
+	store, err := NewJobStore(db, engine)
+	if err != nil {
+		return nil, err
+	}
+	store.eventType = eventType
+	return store, nil
 }
 
 func (s *JobStore) query(q string) string {
@@ -48,9 +62,17 @@ func (s *JobStore) Claim(ctx context.Context, project platform.Project, kind, ow
 	if project == "" || kind == "" || owner == "" || len(owner) > 256 || duration < time.Microsecond || duration > 24*time.Hour {
 		return lease, platform.Validation
 	}
-	q := `UPDATE jobs SET state='running',lease_owner=$3,lease_until=(` + s.now + `)+$4,fencing_token=fencing_token+1,attempt=attempt+1 WHERE project_id=$1 AND job_id=(SELECT job_id FROM jobs WHERE project_id=$1 AND job_type=$2 AND state='pending' AND next_attempt_at<=(` + s.now + `) ORDER BY next_attempt_at,job_id LIMIT 1) AND state='pending' RETURNING job_id,fencing_token,lease_until,attempt`
+	q := `UPDATE jobs SET state='running',lease_owner=$3,lease_until=(` + s.now + `)+$4,fencing_token=fencing_token+1,attempt=attempt+1 WHERE project_id=$1 AND job_id=(SELECT job_id FROM jobs WHERE project_id=$1 AND job_type=$2 AND state='pending' AND next_attempt_at<=(` + s.now + `) ORDER BY priority + CASE WHEN next_attempt_at < 0 THEN 1000000000 ELSE CAST(((` + s.now + `)-next_attempt_at)/60000000 AS BIGINT) END DESC,next_attempt_at,job_id LIMIT 1) AND state='pending' RETURNING job_id,fencing_token,lease_until,attempt`
+	args := []any{project, kind, owner, duration.Microseconds()}
+	if s.eventType != "" {
+		if kind != "process_event" {
+			return lease, platform.Validation
+		}
+		q = strings.Replace(q, "AND next_attempt_at<=", "AND EXISTS (SELECT 1 FROM events e WHERE e.project_id=jobs.project_id AND e.event_id=jobs.job_id AND e.event_type=$5) AND next_attempt_at<=", 1)
+		args = append(args, s.eventType)
+	}
 	var until int64
-	err := s.db.QueryRowContext(ctx, s.query(q), project, kind, owner, duration.Microseconds()).Scan(&lease.JobID, &lease.Fence, &until, &lease.Attempt)
+	err := s.db.QueryRowContext(ctx, s.query(q), args...).Scan(&lease.JobID, &lease.Fence, &until, &lease.Attempt)
 	if err != nil {
 		return jobs.Lease{}, dbError(ctx, err)
 	}
@@ -214,7 +236,15 @@ func (s *JobStore) RecoverExpiredWithRetry(ctx context.Context, project platform
 		return 0, platform.Validation
 	}
 	query := `SELECT job_id,fencing_token,attempt,state FROM jobs WHERE project_id=$1 AND job_type=$2 AND state IN ('running','cancel_requested') AND lease_until<=(` + s.now + `) ORDER BY lease_until,job_id LIMIT $3`
-	rows, err := s.db.QueryContext(ctx, s.query(query), project, kind, limit)
+	args := []any{project, kind, limit}
+	if s.eventType != "" {
+		if kind != "process_event" {
+			return 0, platform.Validation
+		}
+		query = strings.Replace(query, "AND state IN", "AND EXISTS (SELECT 1 FROM events e WHERE e.project_id=jobs.project_id AND e.event_id=jobs.job_id AND e.event_type=$4) AND state IN", 1)
+		args = append(args, s.eventType)
+	}
+	rows, err := s.db.QueryContext(ctx, s.query(query), args...)
 	if err != nil {
 		return 0, dbError(ctx, err)
 	}
@@ -327,4 +357,76 @@ func (s *JobStore) StopCancelled(ctx context.Context, lease jobs.Lease) error {
 		return platform.Conflict
 	}
 	return nil
+}
+
+// ReconcileLogTraces resolves a bounded set of reported trace IDs that arrived
+// concurrently with their trace. The project scope is mandatory.
+func (s *JobStore) ReconcileLogTraces(ctx context.Context, project platform.Project, limit int) (int64, error) {
+	if project == "" || limit < 1 || limit > 1000 {
+		return 0, platform.Validation
+	}
+	q := `UPDATE logs SET trace_id=reported_trace_id WHERE project_id=$1 AND trace_id IS NULL AND log_id IN (SELECT l.log_id FROM logs l JOIN traces t ON t.project_id=l.project_id AND t.trace_id=l.reported_trace_id WHERE l.project_id=$1 AND l.trace_id IS NULL ORDER BY l.log_id LIMIT $2)`
+	result, err := s.db.ExecContext(ctx, s.query(q), project, limit)
+	if err != nil {
+		return 0, dbError(ctx, err)
+	}
+	return result.RowsAffected()
+}
+
+// ReconcileSpanParents links reported parents within a trace. A row lock on
+// the trace serializes cycle checks with other reconciliation workers.
+func (s *JobStore) ReconcileSpanParents(ctx context.Context, project platform.Project, limit int) (int64, error) {
+	if project == "" || limit < 1 || limit > 1000 {
+		return 0, platform.Validation
+	}
+	q := `SELECT s.trace_id,s.span_id FROM spans s JOIN spans p ON p.project_id=s.project_id AND p.trace_id=s.trace_id AND p.span_id=s.reported_parent WHERE s.project_id=$1 AND s.parent_span_id IS NULL AND s.reported_parent IS NOT NULL AND NOT EXISTS (WITH RECURSIVE ancestors(span_id,parent_span_id) AS (SELECT p.span_id,p.parent_span_id FROM spans p WHERE p.project_id=s.project_id AND p.trace_id=s.trace_id AND p.span_id=s.reported_parent UNION SELECT p.span_id,p.parent_span_id FROM spans p JOIN ancestors a ON p.span_id=a.parent_span_id WHERE p.project_id=s.project_id AND p.trace_id=s.trace_id) SELECT 1 FROM ancestors WHERE span_id=s.span_id) ORDER BY s.trace_id,s.span_id LIMIT $2`
+	rows, err := s.db.QueryContext(ctx, s.query(q), project, limit)
+	if err != nil {
+		return 0, dbError(ctx, err)
+	}
+	type candidate struct{ trace, span string }
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if err = rows.Scan(&c.trace, &c.span); err != nil {
+			rows.Close()
+			return 0, dbError(ctx, err)
+		}
+		candidates = append(candidates, c)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return 0, dbError(ctx, err)
+	}
+	if err = rows.Close(); err != nil {
+		return 0, dbError(ctx, err)
+	}
+	var total int64
+	for _, c := range candidates {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return total, dbError(ctx, err)
+		}
+		_, err = tx.ExecContext(ctx, s.query(`UPDATE traces SET started_at=started_at WHERE project_id=$1 AND trace_id=$2`), project, c.trace)
+		if err != nil {
+			tx.Rollback()
+			return total, dbError(ctx, err)
+		}
+		q = `UPDATE spans SET parent_span_id=reported_parent WHERE project_id=$1 AND trace_id=$2 AND span_id=$3 AND parent_span_id IS NULL AND reported_parent IS NOT NULL AND EXISTS (SELECT 1 FROM spans p WHERE p.project_id=spans.project_id AND p.trace_id=spans.trace_id AND p.span_id=spans.reported_parent) AND NOT EXISTS (WITH RECURSIVE ancestors(span_id,parent_span_id) AS (SELECT p.span_id,p.parent_span_id FROM spans p WHERE p.project_id=spans.project_id AND p.trace_id=spans.trace_id AND p.span_id=spans.reported_parent UNION SELECT p.span_id,p.parent_span_id FROM spans p JOIN ancestors a ON p.span_id=a.parent_span_id WHERE p.project_id=spans.project_id AND p.trace_id=spans.trace_id) SELECT 1 FROM ancestors WHERE span_id=spans.span_id)`
+		r, err := tx.ExecContext(ctx, s.query(q), project, c.trace, c.span)
+		if err != nil {
+			tx.Rollback()
+			return total, dbError(ctx, err)
+		}
+		n, err := r.RowsAffected()
+		if err != nil {
+			tx.Rollback()
+			return total, dbError(ctx, err)
+		}
+		if err = tx.Commit(); err != nil {
+			return total, dbError(ctx, err)
+		}
+		total += n
+	}
+	return total, nil
 }
