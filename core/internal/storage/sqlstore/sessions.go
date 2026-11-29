@@ -20,10 +20,7 @@ type SessionStore struct {
 	db  *sql.DB
 	now func() time.Time
 }
-type SessionSecrets struct {
-	Session, CSRF string
-	ExpiresAt     time.Time
-}
+type SessionSecrets = identity.SessionSecrets
 
 func NewSessionStore(db *sql.DB) (*SessionStore, error) {
 	if db == nil {
@@ -47,7 +44,7 @@ func secretDigest(value string) ([32]byte, error) {
 	return sha256.Sum256(b), nil
 }
 
-// Issue exchanges an authenticated management token for a scoped session.
+// Issue exchanges a server-validated credential for a scoped session.
 // Authorization and MFA requirements must be checked before exposing it.
 func (s *SessionStore) Issue(ctx context.Context, principal identity.Principal) (SessionSecrets, error) {
 	var empty SessionSecrets
@@ -76,7 +73,7 @@ func (s *SessionStore) Issue(ctx context.Context, principal identity.Principal) 
 	}
 	defer tx.Rollback()
 	// Lock the source credential until the new session is committed.
-	result, err := tx.ExecContext(ctx, `UPDATE credentials SET expires_at=expires_at WHERE org_id=$1 AND credential_id=$2 AND user_id=$3 AND kind='token' AND project_id IS NOT NULL AND revoked_at IS NULL AND expires_at>$4`, member.OrganizationID, member.CredentialID, member.UserID, now.UnixMicro())
+	result, err := tx.ExecContext(ctx, `UPDATE credentials SET expires_at=expires_at WHERE org_id=$1 AND credential_id=$2 AND user_id=$3 AND kind IN ('token','user_session') AND project_id IS NOT NULL AND revoked_at IS NULL AND expires_at>$4`, member.OrganizationID, member.CredentialID, member.UserID, now.UnixMicro())
 	if err != nil {
 		return empty, dbError(ctx, err)
 	}
@@ -87,11 +84,17 @@ func (s *SessionStore) Issue(ctx context.Context, principal identity.Principal) 
 	if n != 1 {
 		return empty, platform.Unauthorized
 	}
+	now = s.now().UTC()
+	expires = now.Add(12 * time.Hour)
+	idle = now.Add(30 * time.Minute)
 	var project string
 	var sourceExpiry int64
 	err = tx.QueryRowContext(ctx, `SELECT project_id,expires_at FROM credentials WHERE org_id=$1 AND credential_id=$2 AND user_id=$3`, member.OrganizationID, member.CredentialID, member.UserID).Scan(&project, &sourceExpiry)
 	if err != nil {
 		return empty, dbError(ctx, err)
+	}
+	if sourceExpiry <= now.UnixMicro() {
+		return empty, platform.Unauthorized
 	}
 	if sourceExpiry < expires.UnixMicro() {
 		expires = time.UnixMicro(sourceExpiry).UTC()
@@ -142,9 +145,10 @@ func (s *SessionStore) Authenticate(ctx context.Context, secret, csrf string, un
 	if n != 1 {
 		return member, platform.Unauthorized
 	}
+	now = s.now().UTC().UnixMicro()
 	var stored []byte
 	var expires int64
-	err = tx.QueryRowContext(ctx, `SELECT s.org_id,s.user_id,s.source_credential_id,s.csrf_digest,s.expires_at FROM management_sessions s JOIN credentials c ON c.org_id=s.org_id AND c.credential_id=s.source_credential_id AND c.user_id=s.user_id AND c.project_id=s.project_id JOIN memberships m ON m.org_id=s.org_id AND m.user_id=s.user_id WHERE s.fingerprint=$1 AND c.kind='token' AND c.revoked_at IS NULL AND c.expires_at>$2`, digest[:], now).Scan(&member.OrganizationID, &member.UserID, &member.CredentialID, &stored, &expires)
+	err = tx.QueryRowContext(ctx, `SELECT s.org_id,s.user_id,s.source_credential_id,s.session_id,s.csrf_digest,s.expires_at FROM management_sessions s JOIN credentials c ON c.org_id=s.org_id AND c.credential_id=s.source_credential_id AND c.user_id=s.user_id AND c.project_id=s.project_id JOIN memberships m ON m.org_id=s.org_id AND m.user_id=s.user_id WHERE s.fingerprint=$1 AND s.idle_until>$2 AND s.expires_at>$2 AND c.kind IN ('token','user_session') AND c.revoked_at IS NULL AND c.expires_at>$2`, digest[:], now).Scan(&member.OrganizationID, &member.UserID, &member.CredentialID, &member.SessionID, &stored, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.Member{}, platform.Unauthorized
 	}
@@ -222,10 +226,11 @@ func (s *SessionStore) Rotate(ctx context.Context, secret, csrf string) (Session
 	if n != 1 {
 		return empty, platform.Unauthorized
 	}
+	now = s.now().UTC()
 	var org, user, project, source string
 	var stored []byte
 	var expires int64
-	err = tx.QueryRowContext(ctx, `SELECT s.org_id,s.user_id,s.project_id,s.source_credential_id,s.csrf_digest,s.expires_at FROM management_sessions s JOIN credentials c ON c.org_id=s.org_id AND c.credential_id=s.source_credential_id AND c.user_id=s.user_id AND c.project_id=s.project_id JOIN memberships m ON m.org_id=s.org_id AND m.user_id=s.user_id WHERE s.fingerprint=$1 AND c.kind='token' AND c.revoked_at IS NULL AND c.expires_at>$2`, oldDigest[:], now.UnixMicro()).Scan(&org, &user, &project, &source, &stored, &expires)
+	err = tx.QueryRowContext(ctx, `SELECT s.org_id,s.user_id,s.project_id,s.source_credential_id,s.csrf_digest,s.expires_at FROM management_sessions s JOIN credentials c ON c.org_id=s.org_id AND c.credential_id=s.source_credential_id AND c.user_id=s.user_id AND c.project_id=s.project_id JOIN memberships m ON m.org_id=s.org_id AND m.user_id=s.user_id WHERE s.fingerprint=$1 AND s.idle_until>$2 AND s.expires_at>$2 AND c.kind IN ('token','user_session') AND c.revoked_at IS NULL AND c.expires_at>$2`, oldDigest[:], now.UnixMicro()).Scan(&org, &user, &project, &source, &stored, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, platform.Unauthorized
 	}

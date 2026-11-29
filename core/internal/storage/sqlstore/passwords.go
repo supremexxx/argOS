@@ -98,29 +98,36 @@ func (p *Passwords) Set(ctx context.Context, user, actor, password string) error
 // Verify returns only the user ID after a constant-time hash comparison. It
 // does not create a session or assert MFA. Failed attempts are rate limited.
 func (p *Passwords) Verify(ctx context.Context, login, password string) (string, error) {
+	user, _, err := p.VerifySnapshot(ctx, login, password)
+	return user, err
+}
+
+// VerifySnapshot returns the stored hash as an internal version for preventing
+// a password change racing with session issuance. Never return it to clients.
+func (p *Passwords) VerifySnapshot(ctx context.Context, login, password string) (string, []byte, error) {
 	if login == "" || len(login) > 256 || len(password) > 1024 {
-		return "", platform.Unauthorized
+		return "", nil, platform.Unauthorized
 	}
 	now := p.now().UTC()
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", dbError(ctx, err)
+		return "", nil, dbError(ctx, err)
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `UPDATE user_passwords SET failures=failures WHERE user_id=(SELECT user_id FROM users WHERE identity_key=$1)`, login)
 	if err != nil {
-		return "", dbError(ctx, err)
+		return "", nil, dbError(ctx, err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
-		return "", dbError(ctx, err)
+		return "", nil, dbError(ctx, err)
 	}
 	if n == 0 {
 		_, err = p.hasher.Verify(ctx, password, make([]byte, 16), make([]byte, 32))
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		return "", platform.Unauthorized
+		return "", nil, platform.Unauthorized
 	}
 	var user string
 	var salt, hash []byte
@@ -128,17 +135,17 @@ func (p *Passwords) Verify(ctx context.Context, login, password string) (string,
 	var blocked int64
 	err = tx.QueryRowContext(ctx, `SELECT p.user_id,p.salt,p.password_hash,p.failures,p.blocked_until FROM user_passwords p JOIN users u ON u.user_id=p.user_id WHERE u.identity_key=$1`, login).Scan(&user, &salt, &hash, &failures, &blocked)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", platform.Unauthorized
+		return "", nil, platform.Unauthorized
 	}
 	if err != nil {
-		return "", dbError(ctx, err)
+		return "", nil, dbError(ctx, err)
 	}
 	valid, err := p.hasher.Verify(ctx, password, salt, hash)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if blocked > now.UnixMicro() {
-		return "", platform.Unauthorized
+		return "", nil, platform.Unauthorized
 	}
 	if !valid {
 		failures++
@@ -149,19 +156,19 @@ func (p *Passwords) Verify(ctx context.Context, login, password string) (string,
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE user_passwords SET failures=$1,blocked_until=$2 WHERE user_id=$3`, failures, until, user)
 		if err != nil {
-			return "", dbError(ctx, err)
+			return "", nil, dbError(ctx, err)
 		}
 		if err = tx.Commit(); err != nil {
-			return "", dbError(ctx, err)
+			return "", nil, dbError(ctx, err)
 		}
-		return "", platform.Unauthorized
+		return "", nil, platform.Unauthorized
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE user_passwords SET failures=0,blocked_until=0 WHERE user_id=$1`, user)
 	if err != nil {
-		return "", dbError(ctx, err)
+		return "", nil, dbError(ctx, err)
 	}
 	if err = tx.Commit(); err != nil {
-		return "", dbError(ctx, err)
+		return "", nil, dbError(ctx, err)
 	}
-	return user, nil
+	return user, hash, nil
 }

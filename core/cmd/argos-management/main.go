@@ -88,7 +88,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 			return errors.New("invalid ARGOS_MFA_KEY")
 		}
 	}
-	handler, err := bootstrap.ManagementHandlerWithMFA(db, *engine, mfaKey)
+	handler, err := bootstrap.ManagementHandlerWithSessions(db, *engine, mfaKey, getenv("ARGOS_MANAGEMENT_ORIGIN"))
 	if err != nil {
 		return err
 	}

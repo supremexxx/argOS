@@ -42,7 +42,7 @@ func (s *JobStore) ChangeAuthorized(ctx context.Context, principal identity.Prin
 	}
 	defer tx.Rollback()
 	// The credential lock prevents concurrent revocation during authorization.
-	q := `UPDATE credentials SET expires_at=expires_at WHERE org_id=$1 AND credential_id=$2 AND user_id=$3 AND project_id=$4 AND kind='token' AND revoked_at IS NULL AND expires_at>(` + s.now + `)`
+	q := `UPDATE credentials SET expires_at=expires_at WHERE org_id=$1 AND credential_id=$2 AND user_id=$3 AND project_id=$4 AND kind IN ('token','user_session') AND revoked_at IS NULL AND expires_at>(` + s.now + `)`
 	result, err := tx.ExecContext(ctx, s.query(q), member.OrganizationID, member.CredentialID, member.UserID, project)
 	if err != nil {
 		return dbError(ctx, err)
@@ -54,7 +54,31 @@ func (s *JobStore) ChangeAuthorized(ctx context.Context, principal identity.Prin
 	if n != 1 {
 		return platform.Forbidden
 	}
-	q = `SELECT r.name, EXISTS (SELECT 1 FROM grants ga JOIN roles ra ON ra.org_id=ga.org_id AND ra.role_id=ga.role_id WHERE ga.org_id=c.org_id AND ga.user_id=c.user_id AND ga.revoked_audit_id IS NULL AND lower(ra.name) NOT IN ('viewer','reader','developer')) FROM credentials c JOIN token_permissions tp ON tp.org_id=c.org_id AND tp.credential_id=c.credential_id JOIN grants g ON g.org_id=c.org_id AND g.user_id=c.user_id AND g.project_id=c.project_id AND g.permission=tp.permission JOIN roles r ON r.org_id=g.org_id AND r.role_id=g.role_id JOIN memberships m ON m.org_id=g.org_id AND m.user_id=g.user_id WHERE c.org_id=$1 AND c.credential_id=$2 AND c.user_id=$3 AND c.project_id=$4 AND c.kind='token' AND c.revoked_at IS NULL AND c.expires_at>(` + s.now + `) AND tp.permission=$5 AND g.revoked_audit_id IS NULL`
+	// Lock and revalidate cookie sessions in the same transaction as the job change.
+	if member.SessionID != "" {
+		q = `SELECT 1 FROM management_sessions WHERE org_id=$1 AND session_id=$2 AND source_credential_id=$3 AND revoked_at IS NULL AND idle_until>(` + s.now + `) AND expires_at>(` + s.now + `)`
+		if !s.sqlite {
+			q += ` FOR SHARE`
+		}
+		var found int
+		err = tx.QueryRowContext(ctx, s.query(q), member.OrganizationID, member.SessionID, member.CredentialID).Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return platform.Forbidden
+		}
+		if err != nil {
+			return dbError(ctx, err)
+		}
+	} else {
+		var kind string
+		err = tx.QueryRowContext(ctx, s.query(`SELECT kind FROM credentials WHERE org_id=$1 AND credential_id=$2`), member.OrganizationID, member.CredentialID).Scan(&kind)
+		if err != nil {
+			return dbError(ctx, err)
+		}
+		if kind != "token" {
+			return platform.Forbidden
+		}
+	}
+	q = `SELECT r.name, EXISTS (SELECT 1 FROM grants ga JOIN roles ra ON ra.org_id=ga.org_id AND ra.role_id=ga.role_id WHERE ga.org_id=c.org_id AND ga.user_id=c.user_id AND ga.revoked_audit_id IS NULL AND lower(ra.name) NOT IN ('viewer','reader','developer')) FROM credentials c JOIN token_permissions tp ON tp.org_id=c.org_id AND tp.credential_id=c.credential_id JOIN grants g ON g.org_id=c.org_id AND g.user_id=c.user_id AND g.project_id=c.project_id AND g.permission=tp.permission JOIN roles r ON r.org_id=g.org_id AND r.role_id=g.role_id JOIN memberships m ON m.org_id=g.org_id AND m.user_id=g.user_id WHERE c.org_id=$1 AND c.credential_id=$2 AND c.user_id=$3 AND c.project_id=$4 AND c.kind IN ('token','user_session') AND c.revoked_at IS NULL AND c.expires_at>(` + s.now + `) AND tp.permission=$5 AND g.revoked_audit_id IS NULL`
 	if !s.sqlite {
 		q += ` FOR SHARE OF tp,g,r,m`
 	}

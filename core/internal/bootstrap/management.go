@@ -2,7 +2,10 @@ package bootstrap
 
 import (
 	"database/sql"
+	"github.com/supremexxx/argOS/core/internal/identity"
+	"github.com/supremexxx/argOS/core/internal/platform"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/supremexxx/argOS/core/internal/storage/sqlstore"
@@ -17,11 +20,31 @@ func ManagementHandler(db *sql.DB, engine string) (http.Handler, error) {
 
 // ManagementHandlerWithMFA enables TOTP verification when a 32-byte key is supplied.
 func ManagementHandlerWithMFA(db *sql.DB, engine string, key []byte) (http.Handler, error) {
+	return ManagementHandlerWithSessions(db, engine, key, "")
+}
+
+// ManagementHandlerWithSessions enables browser login only for a configured HTTPS origin.
+func ManagementHandlerWithSessions(db *sql.DB, engine string, key []byte, origin string) (http.Handler, error) {
+	if origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, platform.Validation
+		}
+	}
 	access, err := sqlstore.NewManagementAccess(db)
 	if err != nil {
 		return nil, err
 	}
-	endpoint, err := SimilarityAPI(db, engine, access, access)
+	var auth transport.Authenticator = access
+	var sessions *sqlstore.SessionStore
+	if origin != "" {
+		sessions, err = sqlstore.NewSessionStore(db)
+		if err != nil {
+			return nil, err
+		}
+		auth = transport.BrowserAuth{Bearer: access, Sessions: sessions, Origin: origin}
+	}
+	endpoint, err := SimilarityAPI(db, engine, auth, access)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +53,7 @@ func ManagementHandlerWithMFA(db *sql.DB, engine string, key []byte) (http.Handl
 	if err != nil {
 		return nil, err
 	}
-	jobEndpoint := transport.JobsHandler{Auth: access, Jobs: jobStore}
+	jobEndpoint := transport.JobsHandler{Auth: auth, Jobs: jobStore}
 	mux.HandleFunc("/api/v1/projects/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		if len(parts) > 4 && parts[4] == "jobs" {
@@ -39,12 +62,30 @@ func ManagementHandlerWithMFA(db *sql.DB, engine string, key []byte) (http.Handl
 		}
 		endpoint.ServeHTTP(w, r)
 	})
+	var mfa *sqlstore.MFA
 	if len(key) > 0 {
-		mfa, err := sqlstore.NewMFA(db, key)
+		mfa, err = sqlstore.NewMFA(db, key)
 		if err != nil {
 			return nil, err
 		}
 		mux.Handle("/api/v1/mfa/verify", transport.MFAHandler{Auth: access, Verifier: mfa})
+	}
+	if origin != "" {
+		hasher, err := identity.NewPasswordHasher(2)
+		if err != nil {
+			return nil, err
+		}
+		passwords, err := sqlstore.NewPasswords(db, hasher)
+		if err != nil {
+			return nil, err
+		}
+		login, err := sqlstore.NewLogin(db, passwords, sessions, mfa)
+		if err != nil {
+			return nil, err
+		}
+		handler := transport.SessionHandler{Login: login, Auth: auth.(transport.BrowserAuth), Sessions: sessions, Origin: origin}
+		mux.Handle("/api/v1/session/login", handler)
+		mux.Handle("/api/v1/session/logout", handler)
 	}
 	return mux, nil
 }

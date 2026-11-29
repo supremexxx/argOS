@@ -1,0 +1,204 @@
+//go:build integration
+
+package sqlstore_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/supremexxx/argOS/core/internal/bootstrap"
+	"github.com/supremexxx/argOS/core/internal/identity"
+	"github.com/supremexxx/argOS/core/internal/jobs"
+	"github.com/supremexxx/argOS/core/internal/privacy"
+	"github.com/supremexxx/argOS/core/internal/storage/processing"
+	"github.com/supremexxx/argOS/core/internal/storage/sqlstore"
+	"github.com/supremexxx/argOS/core/internal/storage/worker"
+)
+
+func TestBrowserPasswordLogin(t *testing.T) {
+	for _, engine := range []string{"sqlite3", "postgres"} {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			db := database(t, engine)
+			m := modelTest{t, db, engine}
+			org, user, role := key("org"), key("browser-user"), key("browser-role")
+			m.ok("INSERT INTO users VALUES($1,'browser-login')", user)
+			m.ok("INSERT INTO memberships VALUES($1,$2)", org, user)
+			m.ok("INSERT INTO roles VALUES($1,$2,'project_admin')", org, role)
+			for _, p := range []string{"events.read", "issues.read", "jobs.cancel"} {
+				m.ok("INSERT INTO grants(org_id,project_id,user_id,role_id,permission) VALUES($1,$2,$3,$4,$5)", org, project("alpha"), user, role, p)
+			}
+			hasher, err := identity.NewPasswordHasher(2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			passwords, err := sqlstore.NewPasswords(db, hasher)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pass := "a unique browser passphrase 2749"
+			if err = passwords.Set(ctx, user, "local", pass); err != nil {
+				t.Fatal(err)
+			}
+			factor, err := sqlstore.NewMFA(db, bytes.Repeat([]byte{7}, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			secret, err := factor.Enroll(ctx, org, user, "local")
+			if err != nil {
+				t.Fatal(err)
+			}
+			events, err := sqlstore.New(db, fixedClock{}, bytes.Repeat([]byte{1}, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			jobStore, err := sqlstore.NewEventJobStore(db, engine, "error.exception")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := worker.Worker{Store: jobStore, Project: project("alpha"), Kind: "process_event", Owner: "worker", LeaseDuration: time.Second, RenewInterval: 100 * time.Millisecond, PollInterval: time.Second, Policy: jobs.DefaultRetryPolicy, RecoveryLimit: 10, Random: jobs.RandomJitter, Handle: processing.Error}
+			for _, item := range []struct{ name, msg string }{{"browser-source", "failed request"}, {"browser-other", "failed request temporarily"}} {
+				id := key(item.name)
+				e := privacy.Canonical{ID: id, Kind: "error.exception", JSON: fmt.Sprintf(`{"event_id":%q,"event_type":"error.exception","schema_version":"1.0","sdk":{"name":"test"},"timestamp":"2026-11-29T00:00:00Z","payload":{"type":"Error","message":%q,"handled":false,"frames":[{"function":"load"}],"causes":[]}}`, id, item.msg)}
+				if _, err = events.StoreAndEnqueue(ctx, project("alpha"), e); err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := w.RunOnce(ctx); !ok || err != nil {
+					t.Fatal(ok, err)
+				}
+			}
+			server := httptest.NewUnstartedServer(nil)
+			origin := "https://" + server.Listener.Addr().String()
+			handler, err := bootstrap.ManagementHandlerWithSessions(db, engine, bytes.Repeat([]byte{7}, 32), origin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server.Config.Handler = handler
+			server.StartTLS()
+			defer server.Close()
+			client := server.Client()
+			request := func(method, path, body, requestOrigin, csrf string, cookie *http.Cookie) *http.Response {
+				req, err := http.NewRequest(method, server.URL+path, bytes.NewBufferString(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if requestOrigin != "" {
+					req.Header.Set("Origin", requestOrigin)
+				}
+				if csrf != "" {
+					req.Header.Set("X-CSRF-Token", csrf)
+				}
+				if cookie != nil {
+					req.AddCookie(cookie)
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return resp
+			}
+			login := func(password, code, source string) *http.Response {
+				return request("POST", "/api/v1/session/login", fmt.Sprintf(`{"login":"browser-login","password":%q,"project_id":%q,"code":%q}`, password, project("alpha"), code), source, "", nil)
+			}
+			res := login(pass, "", "https://attacker.invalid")
+			res.Body.Close()
+			if res.StatusCode != 403 {
+				t.Fatal("origin", res.StatusCode)
+			}
+			res = login("wrong password", "", origin)
+			res.Body.Close()
+			if res.StatusCode != 401 {
+				t.Fatal("wrong password", res.StatusCode)
+			}
+			res = login(pass, "", origin)
+			res.Body.Close()
+			if res.StatusCode != 401 {
+				t.Fatal("missing MFA", res.StatusCode)
+			}
+			res = login(pass, testOTP(secret, time.Now().Unix()/30), origin)
+			var payload struct {
+				CSRF string `json:"csrf_token"`
+			}
+			err = json.NewDecoder(res.Body).Decode(&payload)
+			res.Body.Close()
+			if res.StatusCode != 200 || err != nil || payload.CSRF == "" {
+				t.Fatal("login", res.StatusCode, err)
+			}
+			cookies := res.Cookies()
+			if len(cookies) != 1 {
+				t.Fatal("cookie", cookies)
+			}
+			cookie := cookies[0]
+			if cookie.Name != "__Host-argos_session" || !cookie.Secure || !cookie.HttpOnly || cookie.Path != "/" || cookie.Domain != "" || cookie.SameSite != http.SameSiteLaxMode {
+				t.Fatal("cookie attributes", cookie)
+			}
+			path := fmt.Sprintf("/api/v1/projects/%s/events/%s/similar-issues", project("alpha"), key("browser-source"))
+			res = request("GET", path, "", "", "", cookie)
+			data, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if res.StatusCode != 200 || !bytes.Contains(data, []byte(`"issue_id"`)) {
+				t.Fatal("session access", res.StatusCode, string(data))
+			}
+			m.ok("INSERT INTO jobs(project_id,job_id,job_type,idempotency_key,state,fencing_token,next_attempt_at) VALUES($1,$2,'test','browser-cancel','pending',0,0)", project("alpha"), key("browser-cancel"))
+			jobPath := fmt.Sprintf("/api/v1/projects/%s/jobs/%s/cancel", project("alpha"), key("browser-cancel"))
+			res = request("POST", jobPath, "", origin, "", cookie)
+			res.Body.Close()
+			if res.StatusCode == 204 {
+				t.Fatal("job mutation without csrf")
+			}
+			res = request("POST", jobPath, "", origin, payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 204 {
+				t.Fatal("job mutation with csrf", res.StatusCode)
+			}
+			res = request("POST", "/api/v1/session/logout", "", origin, "", cookie)
+			res.Body.Close()
+			if res.StatusCode == 204 {
+				t.Fatal("logout without csrf")
+			}
+			res = request("POST", "/api/v1/session/logout", "", "https://attacker.invalid", payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 403 {
+				t.Fatal("logout origin", res.StatusCode)
+			}
+			res = request("POST", "/api/v1/session/logout", "", origin, payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 204 {
+				t.Fatal("logout", res.StatusCode)
+			}
+			res = request("GET", path, "", "", "", cookie)
+			res.Body.Close()
+			if res.StatusCode != 401 {
+				t.Fatal("logout did not revoke", res.StatusCode)
+			}
+			// A password reset invalidates a live browser session.
+			m.ok("UPDATE mfa_totp SET last_step=-1 WHERE org_id=$1 AND user_id=$2", org, user)
+			res = login(pass, testOTP(secret, time.Now().Unix()/30), origin)
+			var second struct {
+				CSRF string `json:"csrf_token"`
+			}
+			err = json.NewDecoder(res.Body).Decode(&second)
+			res.Body.Close()
+			if res.StatusCode != 200 || err != nil {
+				t.Fatal("second login", res.StatusCode, err)
+			}
+			secondCookie := res.Cookies()[0]
+			if err = passwords.Set(ctx, user, "local", "another unique browser passphrase 5938"); err != nil {
+				t.Fatal(err)
+			}
+			res = request("GET", path, "", "", "", secondCookie)
+			res.Body.Close()
+			if res.StatusCode != 401 {
+				t.Fatal("password reset left session active", res.StatusCode)
+			}
+
+		})
+	}
+}

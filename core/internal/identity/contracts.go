@@ -30,6 +30,7 @@ type Member struct {
 	UserID         string
 	CredentialID   string
 	OrganizationID string
+	SessionID      string
 }
 
 func (Member) serverPrincipal() {}
@@ -70,4 +71,10 @@ func (r Resolver) Resolve(ctx context.Context, secret []byte) (Collector, error)
 		return zero, platform.Unauthorized
 	}
 	return row.Collector, nil
+}
+
+// SessionSecrets are returned once to the authenticated session client.
+type SessionSecrets struct {
+	Session, CSRF string
+	ExpiresAt     time.Time
 }

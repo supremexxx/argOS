@@ -150,7 +150,7 @@ func (m *MFA) Verify(ctx context.Context, principal identity.Principal, code str
 		return platform.Internal
 	}
 	var validUntil int64
-	err = tx.QueryRowContext(ctx, `SELECT expires_at FROM credentials WHERE org_id=$1 AND credential_id=$2 AND user_id=$3 AND kind='token' AND project_id IS NOT NULL AND revoked_at IS NULL AND expires_at>$4`, member.OrganizationID, member.CredentialID, member.UserID, micros).Scan(&validUntil)
+	err = tx.QueryRowContext(ctx, `SELECT expires_at FROM credentials WHERE org_id=$1 AND credential_id=$2 AND user_id=$3 AND kind IN ('token','user_session') AND project_id IS NOT NULL AND revoked_at IS NULL AND expires_at>$4`, member.OrganizationID, member.CredentialID, member.UserID, micros).Scan(&validUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		return platform.Unauthorized
 	}
