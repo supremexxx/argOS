@@ -158,6 +158,43 @@ func TestBrowserPasswordLogin(t *testing.T) {
 			if res.StatusCode != 204 {
 				t.Fatal("job mutation with csrf", res.StatusCode)
 			}
+			// Renew administrator MFA after its evidence expires. Both the cookie and
+			// CSRF secret rotate, and the former cookie can no longer access data.
+			m.ok("UPDATE mfa_evidence SET verified_until=0 WHERE org_id=$1", org)
+			res = request("GET", path, "", "", "", cookie)
+			res.Body.Close()
+			if res.StatusCode != 404 {
+				t.Fatal("expired MFA", res.StatusCode)
+			}
+			mfaPath := "/api/v1/session/mfa"
+			code := testOTP(secret, time.Now().Unix()/30)
+			res = request("POST", mfaPath, fmt.Sprintf(`{"code":%q}`, code), origin, "", cookie)
+			res.Body.Close()
+			if res.StatusCode != 404 {
+				t.Fatal("MFA without CSRF", res.StatusCode)
+			}
+			m.ok("UPDATE mfa_totp SET last_step=-1 WHERE org_id=$1 AND user_id=$2", org, user)
+			res = request("POST", mfaPath, fmt.Sprintf(`{"code":%q}`, code), origin, payload.CSRF, cookie)
+			var renewal struct {
+				CSRF string `json:"csrf_token"`
+			}
+			err = json.NewDecoder(res.Body).Decode(&renewal)
+			res.Body.Close()
+			if res.StatusCode != 200 || err != nil || renewal.CSRF == "" || renewal.CSRF == payload.CSRF || len(res.Cookies()) != 1 {
+				t.Fatal("MFA renewal", res.StatusCode, err)
+			}
+			res2 := request("GET", path, "", "", "", cookie)
+			res2.Body.Close()
+			if res2.StatusCode != 401 {
+				t.Fatal("old cookie remained valid", res2.StatusCode)
+			}
+			cookie = res.Cookies()[0]
+			payload.CSRF = renewal.CSRF
+			res = request("GET", path, "", "", "", cookie)
+			res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Fatal("renewed session", res.StatusCode)
+			}
 			res = request("POST", "/api/v1/session/logout", "", origin, "", cookie)
 			res.Body.Close()
 			if res.StatusCode == 204 {
@@ -197,6 +234,42 @@ func TestBrowserPasswordLogin(t *testing.T) {
 			res.Body.Close()
 			if res.StatusCode != 401 {
 				t.Fatal("password reset left session active", res.StatusCode)
+			}
+
+			// Failed renewal consumes the rotated session and cannot leave the
+			// original cookie usable with an elevated credential.
+			m.ok("UPDATE mfa_totp SET last_step=-1 WHERE org_id=$1 AND user_id=$2", org, user)
+			res = login("another unique browser passphrase 5938", testOTP(secret, time.Now().Unix()/30), origin)
+			var third struct {
+				CSRF string `json:"csrf_token"`
+			}
+			err = json.NewDecoder(res.Body).Decode(&third)
+			res.Body.Close()
+			if res.StatusCode != 200 || err != nil || len(res.Cookies()) != 1 {
+				t.Fatal("third login", res.StatusCode, err)
+			}
+			thirdCookie := res.Cookies()[0]
+			validCodes := map[string]bool{}
+			for step := time.Now().Unix()/30 - 2; step <= time.Now().Unix()/30+2; step++ {
+				validCodes[testOTP(secret, step)] = true
+			}
+			badCode := ""
+			for n := 0; n < 10; n++ {
+				candidate := fmt.Sprintf("%06d", n)
+				if !validCodes[candidate] {
+					badCode = candidate
+					break
+				}
+			}
+			res = request("POST", mfaPath, fmt.Sprintf(`{"code":%q}`, badCode), origin, third.CSRF, thirdCookie)
+			res.Body.Close()
+			if res.StatusCode != 404 {
+				t.Fatal("invalid MFA code", res.StatusCode)
+			}
+			res = request("GET", path, "", "", "", thirdCookie)
+			res.Body.Close()
+			if res.StatusCode != 401 {
+				t.Fatal("failed renewal retained old session", res.StatusCode)
 			}
 
 		})

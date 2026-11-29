@@ -15,6 +15,7 @@ import (
 type SessionManager interface {
 	Authenticate(context.Context, string, string, bool) (identity.Member, error)
 	Revoke(context.Context, string) error
+	Rotate(context.Context, string, string) (identity.SessionSecrets, error)
 }
 
 // BrowserAuth supports either a bearer token or a cookie, never both.
@@ -57,6 +58,7 @@ type SessionHandler struct {
 	Auth     BrowserAuth
 	Sessions SessionManager
 	Origin   string
+	MFA      MFAVerifier
 }
 
 func (h SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +114,60 @@ func (h SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			CSRF    string    `json:"csrf_token"`
 			Expires time.Time `json:"expires_at"`
 		}{result.CSRF, result.ExpiresAt})
+	case "/api/v1/session/mfa":
+		if h.MFA == nil || len(r.Header.Values("Authorization")) != 0 {
+			writeError(w, http.StatusUnauthorized)
+			return
+		}
+		principal, err := h.Auth.Authenticate(r)
+		if err != nil {
+			writeAccessError(w, err)
+			return
+		}
+		var input struct {
+			Code string `json:"code"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if err = decoder.Decode(&input); err != nil {
+			writeError(w, http.StatusBadRequest)
+			return
+		}
+		var extra any
+		if err = decoder.Decode(&extra); !errors.Is(err, io.EOF) || len(input.Code) != 6 {
+			writeError(w, http.StatusBadRequest)
+			return
+		}
+		for _, c := range input.Code {
+			if c < '0' || c > '9' {
+				writeError(w, http.StatusBadRequest)
+				return
+			}
+		}
+		cookies := r.CookiesNamed("__Host-argos_session")
+		if len(cookies) != 1 {
+			writeError(w, http.StatusUnauthorized)
+			return
+		}
+		// Rotate before granting proof: the old session cannot exploit elevated
+		// rights, and the new secret remains private until verification succeeds.
+		rotated, err := h.Sessions.Rotate(r.Context(), cookies[0].Value, r.Header.Get("X-CSRF-Token"))
+		if err != nil {
+			writeAccessError(w, err)
+			return
+		}
+		if err = h.MFA.Verify(r.Context(), principal, input.Code); err != nil {
+			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = h.Sessions.Revoke(cleanup, rotated.Session)
+			cancel()
+			writeAccessError(w, err)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "__Host-argos_session", Value: rotated.Session, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: rotated.ExpiresAt})
+		_ = json.NewEncoder(w).Encode(struct {
+			CSRF    string    `json:"csrf_token"`
+			Expires time.Time `json:"expires_at"`
+		}{rotated.CSRF, rotated.ExpiresAt})
 	case "/api/v1/session/logout":
 		if len(r.Header.Values("Authorization")) > 0 {
 			writeError(w, http.StatusUnauthorized)

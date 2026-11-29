@@ -83,9 +83,12 @@ func ManagementHandlerWithSessions(db *sql.DB, engine string, key []byte, origin
 		if err != nil {
 			return nil, err
 		}
-		handler := transport.SessionHandler{Login: login, Auth: auth.(transport.BrowserAuth), Sessions: sessions, Origin: origin}
+		handler := transport.SessionHandler{Login: login, Auth: auth.(transport.BrowserAuth), Sessions: sessions, Origin: origin, MFA: mfa}
 		mux.Handle("/api/v1/session/login", handler)
 		mux.Handle("/api/v1/session/logout", handler)
+		if mfa != nil {
+			mux.Handle("/api/v1/session/mfa", handler)
+		}
 	}
 	return mux, nil
 }
