@@ -54,6 +54,19 @@ func TestWorkerIntegration(t *testing.T) {
 			if m.number("SELECT COUNT(*) FROM jobs WHERE job_id=$1 AND state='retry_wait' AND attempt=1", key("failure")) != 1 {
 				t.Fatal("missing retry")
 			}
+			if m.number("SELECT COUNT(*) FROM jobs WHERE job_id=$1 AND last_error='internal'", key("failure")) != 1 {
+				t.Fatal("filtered diagnostic missing")
+			}
+			add("invalid")
+			w.Handle = func(context.Context, jobs.Lease) (func(context.Context, *sql.Tx) error, bool, error) {
+				return nil, false, platform.Validation
+			}
+			if ok, err := w.RunOnce(ctx); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			if m.number("SELECT COUNT(*) FROM jobs WHERE job_id=$1 AND state='dead_letter' AND last_error='validation'", key("invalid")) != 1 {
+				t.Fatal("permanent validation error not recorded")
+			}
 			add("rollback")
 			w.Handle = func(context.Context, jobs.Lease) (func(context.Context, *sql.Tx) error, bool, error) {
 				return func(ctx context.Context, tx *sql.Tx) error {

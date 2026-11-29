@@ -137,7 +137,7 @@ func (s *JobStore) RecoverExpired(ctx context.Context, project platform.Project,
 	if project == "" || maxAttempts < 1 || delay < 0 || delay > 30*24*time.Hour {
 		return 0, platform.Validation
 	}
-	q := `UPDATE jobs SET state=CASE WHEN state='cancel_requested' THEN 'cancelled' WHEN attempt >= $2 THEN 'dead_letter' ELSE 'retry_wait' END, fencing_token=fencing_token+1,lease_owner=NULL,lease_until=NULL,next_attempt_at=(` + s.now + `)+$3 WHERE project_id=$1 AND state IN ('running','cancel_requested') AND lease_until<=(` + s.now + `)`
+	q := `UPDATE jobs SET state=CASE WHEN state='cancel_requested' THEN 'cancelled' WHEN attempt >= $2 THEN 'dead_letter' ELSE 'retry_wait' END, fencing_token=fencing_token+1,lease_owner=NULL,lease_until=NULL,last_error=CASE WHEN state='running' THEN 'deadline' ELSE last_error END,next_attempt_at=(` + s.now + `)+$3 WHERE project_id=$1 AND state IN ('running','cancel_requested') AND lease_until<=(` + s.now + `)`
 	r, err := s.db.ExecContext(ctx, s.query(q), project, maxAttempts, delay.Microseconds())
 	if err != nil {
 		return 0, dbError(ctx, err)
@@ -191,6 +191,12 @@ func (s *JobStore) Complete(ctx context.Context, lease jobs.Lease, effect func(c
 // FailWithRetry computes a per-attempt delay before the fenced state change.
 // Retry-After is a minimum delay supplied by a trusted transport adapter.
 func (s *JobStore) FailWithRetry(ctx context.Context, lease jobs.Lease, permanent bool, policy jobs.RetryPolicy, retryAfter time.Duration, random func(int64) (int64, error)) error {
+	return s.FailWithReason(ctx, lease, permanent, policy, retryAfter, random, platform.Internal)
+}
+
+// FailWithReason stores only a bounded public error classification.
+func (s *JobStore) FailWithReason(ctx context.Context, lease jobs.Lease, permanent bool, policy jobs.RetryPolicy, retryAfter time.Duration, random func(int64) (int64, error), reason platform.Code) error {
+	reason = platform.Public(reason)
 	if retryAfter < 0 || retryAfter > 30*24*time.Hour {
 		return platform.Validation
 	}
@@ -208,8 +214,8 @@ func (s *JobStore) FailWithRetry(ctx context.Context, lease jobs.Lease, permanen
 	if permanent {
 		dead = 1
 	}
-	q := `UPDATE jobs SET state=CASE WHEN $5=1 OR attempt >= $6 THEN 'dead_letter' ELSE 'retry_wait' END, next_attempt_at=(` + s.now + `)+$7,lease_owner=NULL,lease_until=NULL WHERE project_id=$1 AND job_id=$2 AND state='running' AND lease_owner=$3 AND fencing_token=$4 AND lease_until>(` + s.now + `) AND attempt=$8`
-	r, err := s.db.ExecContext(ctx, s.query(q), lease.Project, lease.JobID, lease.Owner, lease.Fence, dead, policy.MaxAttempts, delay.Microseconds(), lease.Attempt)
+	q := `UPDATE jobs SET state=CASE WHEN $5=1 OR attempt >= $6 THEN 'dead_letter' ELSE 'retry_wait' END, next_attempt_at=(` + s.now + `)+$7,lease_owner=NULL,lease_until=NULL,last_error=$9 WHERE project_id=$1 AND job_id=$2 AND state='running' AND lease_owner=$3 AND fencing_token=$4 AND lease_until>(` + s.now + `) AND attempt=$8`
+	r, err := s.db.ExecContext(ctx, s.query(q), lease.Project, lease.JobID, lease.Owner, lease.Fence, dead, policy.MaxAttempts, delay.Microseconds(), lease.Attempt, string(reason))
 	if err != nil {
 		return dbError(ctx, err)
 	}
@@ -283,7 +289,7 @@ func (s *JobStore) RecoverExpiredWithRetry(ctx context.Context, project platform
 				return recovered, err
 			}
 		}
-		query = `UPDATE jobs SET state=CASE WHEN state='cancel_requested' THEN 'cancelled' WHEN attempt >= $4 THEN 'dead_letter' ELSE 'retry_wait' END, fencing_token=fencing_token+1,lease_owner=NULL,lease_until=NULL,next_attempt_at=(` + s.now + `)+$5 WHERE project_id=$1 AND job_id=$2 AND state IN ('running','cancel_requested') AND fencing_token=$3 AND lease_until<=(` + s.now + `) AND attempt=$6`
+		query = `UPDATE jobs SET state=CASE WHEN state='cancel_requested' THEN 'cancelled' WHEN attempt >= $4 THEN 'dead_letter' ELSE 'retry_wait' END, fencing_token=fencing_token+1,lease_owner=NULL,lease_until=NULL,last_error=CASE WHEN state='running' THEN 'deadline' ELSE last_error END,next_attempt_at=(` + s.now + `)+$5 WHERE project_id=$1 AND job_id=$2 AND state IN ('running','cancel_requested') AND fencing_token=$3 AND lease_until<=(` + s.now + `) AND attempt=$6`
 		result, err := s.db.ExecContext(ctx, s.query(query), project, c.id, c.fence, policy.MaxAttempts, delay.Microseconds(), c.attempt)
 		if err != nil {
 			return recovered, dbError(ctx, err)

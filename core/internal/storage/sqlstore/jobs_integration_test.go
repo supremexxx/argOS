@@ -72,6 +72,9 @@ func TestJobLeases(t *testing.T) {
 				t.Fatal(n, err)
 			}
 			m.ok("UPDATE jobs SET next_attempt_at=0 WHERE project_id=$1 AND job_id=$2", project("alpha"), key("job"))
+			if got := m.number("SELECT COUNT(*) FROM jobs WHERE project_id=$1 AND job_id=$2 AND last_error='deadline'", project("alpha"), key("job")); got != 1 {
+				t.Fatal("expired lease diagnostic", got)
+			}
 			if n, err := s.ReleaseDue(ctx, project("alpha")); err != nil || n != 1 {
 				t.Fatal(n, err)
 			}

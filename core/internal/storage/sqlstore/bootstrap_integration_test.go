@@ -98,7 +98,7 @@ func TestRuntimeMigratesNewDatabase(t *testing.T) {
 			for {
 				var count int
 				err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count)
-				if err == nil && count == 9 {
+				if err == nil && count == 10 {
 					break
 				}
 				select {

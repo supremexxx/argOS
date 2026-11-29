@@ -180,7 +180,15 @@ func (w Worker) runOnce(ctx context.Context) (bool, error) {
 			if ctx.Err() != nil {
 				return true, ctx.Err()
 			}
-			err = w.Store.FailWithRetry(ctx, lease, r.permanent, w.Policy, 0, w.Random)
+			code := platform.Public(r.err)
+			permanent := r.permanent || code == platform.Validation
+			if store, ok := w.Store.(interface {
+				FailWithReason(context.Context, jobs.Lease, bool, jobs.RetryPolicy, time.Duration, func(int64) (int64, error), platform.Code) error
+			}); ok {
+				err = store.FailWithReason(ctx, lease, permanent, w.Policy, 0, w.Random, code)
+			} else {
+				err = w.Store.FailWithRetry(ctx, lease, permanent, w.Policy, 0, w.Random)
+			}
 			if errors.Is(err, platform.Conflict) {
 				stopErr := w.Store.StopCancelled(ctx, lease)
 				if stopErr == nil {

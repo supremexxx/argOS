@@ -28,7 +28,7 @@ Each entry lists every physical column in definition order. A question mark mean
 | events | Immutable list metadata. Exactly one filtered body per event at commit. | `project_id:uuid`, `event_id:uuid`, `wire_id:label`, `event_type:label`, `schema_version:label`, `sdk_name:label`, `occurred_at:time`, `received_at:time`, `processed_at:time?`, `environment_id:uuid?`, `release_id:uuid?`, `session_id:uuid?`, `trace_id:trace?` |
 | event_payloads | Canonical filtered event JSON; removed with its metadata. | `project_id:uuid`, `event_id:uuid`, `body:json` |
 | event_dedup | Canonical receipt retained independently from event storage. | `project_id:uuid`, `event_id:uuid`, `digest:digest`, `received_at:time`, `expires_at:time` |
-| jobs | Project-local durable processing intent; lease times use storage time. | `project_id:uuid`, `job_id:uuid`, `job_type:label`, `idempotency_key:label`, `state:label`, `lease_until:time?`, `lease_owner:label?`, `fencing_token:count`, `next_attempt_at:time`, `attempt:count`, `priority:integer` |
+| jobs | Project-local durable processing intent; lease times use storage time. | `project_id:uuid`, `job_id:uuid`, `job_type:label`, `idempotency_key:label`, `state:label`, `lease_until:time?`, `lease_owner:label?`, `fencing_token:count`, `next_attempt_at:time`, `attempt:count`, `priority:integer`, `last_error:label?` |
 | issues | Stable incident identity; status timeline is indexed. | `project_id:uuid`, `issue_id:uuid`, `status:label`, `updated_at:time` |
 | issue_fingerprints | Versioned strategy/signature mapping. Reconciliation references an audit entry from the same organization. | `project_id:uuid`, `strategy:label`, `version:label`, `signature:label`, `issue_id:uuid`, `org_id:uuid`, `audit_id:uuid` |
 | issue_occurrences | One active issue association per event. | `project_id:uuid`, `event_id:uuid`, `issue_id:uuid` |
@@ -71,3 +71,5 @@ Migration 7 adds a project-scoped index on the filtered error type in event payl
 Migration 8 adds explicit permission scopes for management tokens. A scope is effective only alongside the token owner’s matching unrevoked project grant.
 
 Migration 9 adds a priority from 0 to 100 with default 0 for existing jobs. Ready jobs gain one priority point per minute since their next-attempt time within their project and job type.
+
+Migration 10 adds a bounded public error classification to failed jobs. Raw error text is not stored.
