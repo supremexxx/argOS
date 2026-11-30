@@ -1,4 +1,4 @@
-// argos-token administers management tokens through local database access.
+// argos-token initializes and administers an instance through local database access.
 package main
 
 import (
@@ -29,11 +29,11 @@ var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 
 func run(ctx context.Context, args []string, getenv func(string) string, output io.Writer, input io.Reader, uid int) error {
 	if len(args) == 0 {
-		return errors.New("expected create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set")
+		return errors.New("expected init, create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set")
 	}
 	operation := args[0]
-	if operation != "create" && operation != "list" && operation != "revoke" && operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && operation != "collection-create" && operation != "collection-list" && operation != "collection-revoke" {
-		return errors.New("expected create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set")
+	if operation != "init" && operation != "create" && operation != "list" && operation != "revoke" && operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && operation != "collection-create" && operation != "collection-list" && operation != "collection-revoke" {
+		return errors.New("expected init, create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set")
 	}
 	flags := flag.NewFlagSet("argos-token "+operation, flag.ContinueOnError)
 	engine := flags.String("engine", "", "sqlite3 or postgres")
@@ -45,10 +45,19 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	tokenID := flags.String("token-id", "", "token UUID")
 	expiry := flags.String("expires", "", "expiry as RFC3339 timestamp")
 	scopes := flags.String("permissions", "", "comma-separated permissions")
+	orgName := flags.String("organization-name", "", "name of the first organization")
+	slug := flags.String("project-slug", "", "slug of the first project")
+	environmentName := flags.String("environment-name", "", "name of the first environment")
+	login := flags.String("login", "", "lowercase login of the first owner")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || (operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && !uuid.MatchString(*project)) || ((operation == "mfa-enroll" || operation == "mfa-reset") && !uuid.MatchString(*org)) || (operation != "revoke" && operation != "collection-create" && operation != "collection-list" && operation != "collection-revoke" && !uuid.MatchString(*user)) || ((operation == "revoke" || operation == "collection-revoke") && !uuid.MatchString(*tokenID)) || (operation == "collection-create" && !uuid.MatchString(*environment)) {
+	spec := sqlstore.InstanceSpec{Organization: *orgName, Project: *slug, Environment: *environmentName, Owner: *login}
+	if operation == "init" {
+		if flags.NArg() != 0 || spec.Validate() != nil {
+			return errors.New("organization name, project slug, environment name and lowercase owner login required")
+		}
+	} else if flags.NArg() != 0 || (operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && !uuid.MatchString(*project)) || ((operation == "mfa-enroll" || operation == "mfa-reset") && !uuid.MatchString(*org)) || (operation != "revoke" && operation != "collection-create" && operation != "collection-list" && operation != "collection-revoke" && !uuid.MatchString(*user)) || ((operation == "revoke" || operation == "collection-revoke") && !uuid.MatchString(*tokenID)) || (operation == "collection-create" && !uuid.MatchString(*environment)) {
 		return errors.New("valid project and member or token UUID required")
 	}
 	var expires time.Time
@@ -68,6 +77,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 		p, err := filepath.Abs(*path)
 		if err != nil {
 			return err
+		}
+		if operation == "init" {
+			// Only initialization may create the database, readable by its owner.
+			file, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE, 0o600)
+			if err != nil {
+				return errors.New("database file unavailable")
+			}
+			if err = file.Close(); err != nil {
+				return errors.New("database file unavailable")
+			}
 		}
 		u := url.URL{Scheme: "file", Path: p}
 		q := u.Query()
@@ -106,6 +125,19 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	}
 	actor := fmt.Sprintf("local-uid:%d", uid)
 	switch operation {
+	case "init":
+		provisioner, err := sqlstore.NewProvisioner(db, *engine)
+		if err != nil {
+			return err
+		}
+		instance, err := provisioner.Initialize(ctx, spec, actor)
+		if err != nil {
+			return fmt.Errorf("initialization failed: %s", platform.Public(err))
+		}
+		if err = json.NewEncoder(output).Encode(instance); err != nil {
+			return errors.New("instance initialized but output failed; read its identifiers from the database")
+		}
+		return nil
 	case "collection-create":
 		keys, err := sqlstore.NewCollectionKeys(db)
 		if err != nil {

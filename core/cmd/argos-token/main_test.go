@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +15,65 @@ import (
 
 	"github.com/supremexxx/argOS/core/migrations"
 )
+
+func TestInitCommand(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "fresh.db")
+	key := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	env := func(name string) string {
+		if name == "ARGOS_MFA_KEY" {
+			return key
+		}
+		return ""
+	}
+	database := []string{"-engine", "sqlite3", "-sqlite-path", path}
+	command := func(out *bytes.Buffer, input, operation string, flags ...string) error {
+		args := append(append([]string{operation}, database...), flags...)
+		return run(ctx, args, env, out, strings.NewReader(input), 42)
+	}
+	spec := []string{"-organization-name", "Example", "-project-slug", "mobile", "-environment-name", "production", "-login", "owner@example.test"}
+	var out bytes.Buffer
+	if err := command(&out, "", "init", "-organization-name", "Example"); err == nil {
+		t.Fatal("incomplete initialization accepted")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("rejected input created a database", err)
+	}
+	if err := command(&out, "", "init", spec...); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal("database permissions", err)
+	}
+	var instance struct {
+		Organization string   `json:"organization_id"`
+		Project      string   `json:"project_id"`
+		Environment  string   `json:"environment_id"`
+		User         string   `json:"user_id"`
+		Permissions  []string `json:"permissions"`
+	}
+	if err = json.Unmarshal(out.Bytes(), &instance); err != nil || !uuid.MatchString(instance.Organization) || !uuid.MatchString(instance.Project) || !uuid.MatchString(instance.Environment) || !uuid.MatchString(instance.User) {
+		t.Fatal(out.String(), err)
+	}
+	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	for _, step := range []struct {
+		input, operation string
+		flags            []string
+	}{
+		{"a suitably unique passphrase 42\n", "password-set", []string{"-user", instance.User}},
+		{"", "mfa-enroll", []string{"-organization", instance.Organization, "-user", instance.User}},
+		{"", "collection-create", []string{"-project", instance.Project, "-environment", instance.Environment, "-expires", expires}},
+		{"", "create", []string{"-project", instance.Project, "-user", instance.User, "-expires", expires, "-permissions", strings.Join(instance.Permissions, ",")}},
+	} {
+		if err = command(&out, step.input, step.operation, step.flags...); err != nil {
+			t.Fatal(step.operation, err)
+		}
+	}
+	if err = command(&out, "", "init", spec...); err == nil || !strings.Contains(err.Error(), "conflict") {
+		t.Fatal("second initialization", err)
+	}
+}
 
 func TestLocalTokenCommands(t *testing.T) {
 	ctx := context.Background()
