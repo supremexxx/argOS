@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { request } from "node:https";
 import { Readable } from "node:stream";
@@ -82,6 +82,30 @@ for (const engine of ["sqlite3","postgres"]) test(`${engine} ingestion HTTPS to 
   await run("INSERT INTO credentials(org_id,credential_id,project_id,kind,fingerprint,expires_at) VALUES($1,$2,$3,'ingestion',$4,$5)",[org,otherKey,project,createHash("sha256").update(otherBytes).digest(),Date.now()*1000+3600e6]);
   await run("INSERT INTO collection_key_scopes VALUES($1,$2,$3,$4)",[org,otherKey,project,otherEnv]);
   assert.equal((await send(body,{secret:otherSecret})).body.results[0].code,"id_conflict");
+  const catalog=join(dir,"privacy.json");
+  await writeFile(catalog,JSON.stringify({
+    [project]:{"application.id":["example.test"],"sdk.name":["synthetic"],"payload.type":["ExampleError","OtherError"],"payload.frames[].function":["loadItems","saveItems"]},
+    [org]:{"application.platform":["web"]}
+  }));
+  await new Promise(resolve=>server.close(resolve));
+  server=await startIngestion({engine,sqlitePath,connectionString,certPath:cert,keyPath:tlsKey,privacyCatalogPath:catalog,port:0});
+  async function storedAfterSend(id,type,fn) {
+    const listed=structuredClone(envelope); listed.events[0].event_id=id; Object.assign(listed.events[0].payload,{type,frames:[{function:fn,file:"unlisted.js",line:1}]});
+    assert.equal((await send(Buffer.from(JSON.stringify(listed)))).body.results[0].status,"accepted");
+    const [row]=await run("SELECT e.sdk_name,p.body FROM events e JOIN event_payloads p ON p.project_id=e.project_id AND p.event_id=e.event_id WHERE e.event_id=$1",[id]);
+    assert.equal(row.sdk_name,"synthetic");
+    return JSON.parse(row.body);
+  }
+  const one=await storedAfterSend("00000000-0000-4000-8000-000000000015","ExampleError","loadItems");
+  const two=await storedAfterSend("00000000-0000-4000-8000-000000000016","OtherError","saveItems");
+  assert.deepEqual([one.payload.type,two.payload.type],["ExampleError","OtherError"]);
+  assert.deepEqual([one.payload.frames[0].function,two.payload.frames[0].function],["loadItems","saveItems"]);
+  assert.equal(one.application.id,"example.test");
+  // Unlisted values, free text and another project's vocabulary stay closed.
+  assert.deepEqual([one.application.platform,one.payload.frames[0].file,one.payload.message],["[redacted]","[redacted]","[redacted]"]);
+  // The event stored before the catalog change keeps its original redacted form.
+  assert.equal((await send(body)).body.results[0].code,"id_conflict");
+  assert.equal(JSON.parse((await run("SELECT body FROM event_payloads WHERE event_id=$1",[envelope.events[0].event_id]))[0].body).payload.type,"[redacted]");
   const storage=await openStorage({engine,sqlitePath,connectionString});
   try {
     const scope=await storage.resolve(secret);
@@ -91,6 +115,20 @@ for (const engine of ["sqlite3","postgres"]) test(`${engine} ingestion HTTPS to 
     assert.equal(Number((await run("SELECT COUNT(*) AS n FROM events WHERE event_id=$1",[late.event_id]))[0].n),0);
   } finally { await storage.close(); }
   assert.equal((await send(body)).status,401);
+});
+
+test("ingestion rejects an invalid privacy catalog before opening storage", async t => {
+  const dir=await mkdtemp("/tmp/argos-catalog-"); t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,"privacy.json"), pem=join(dir,"unused.pem"); await writeFile(pem,"");
+  const start=()=>startIngestion({engine:"sqlite3",sqlitePath:join(dir,"absent.db"),certPath:pem,keyPath:pem,privacyCatalogPath:file});
+  const rejected={message:/^invalid privacy catalog: /};
+  await assert.rejects(start,rejected);
+  for (const text of ["{", "[]", "null", '{"alpha":{}}', `{"${project}":[]}`, `{"${project}":null}`,
+    `{"${project}":{"payload.tpye":["ExampleError"]}}`, `{"${project}":{"payload.message":["text"]}}`,
+    `{"${project}":{"payload.type":"ExampleError"}}`, `{"${project}":{"payload.type":[1]}}`,
+    JSON.stringify({[project]:{"payload.type":Array(101).fill("x")}})]) {
+    await writeFile(file,text); await assert.rejects(start,rejected,text);
+  }
 });
 
 test("ingestion bounds simultaneous requests before database resolution", async () => {
