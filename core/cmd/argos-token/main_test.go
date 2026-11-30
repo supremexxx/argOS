@@ -73,6 +73,46 @@ func TestInitCommand(t *testing.T) {
 	if err = command(&out, "", "init", spec...); err == nil || !strings.Contains(err.Error(), "conflict") {
 		t.Fatal("second initialization", err)
 	}
+	web := []string{"-organization", instance.Organization, "-user", instance.User, "-project-slug", "web", "-environment-name", "production"}
+	out.Reset()
+	if err = command(&out, "", "project-create", web...); err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Project string `json:"project_id"`
+	}
+	if err = json.Unmarshal(out.Bytes(), &created); err != nil || !uuid.MatchString(created.Project) {
+		t.Fatal(out.String(), err)
+	}
+	if err = command(&out, "", "project-create", web...); err == nil || !strings.Contains(err.Error(), "conflict") {
+		t.Fatal("duplicate project", err)
+	}
+	out.Reset()
+	if err = command(&out, "", "environment-create", "-project", created.Project, "-environment-name", "staging"); err != nil {
+		t.Fatal(err)
+	}
+	var staging struct {
+		ID string `json:"environment_id"`
+	}
+	if err = json.Unmarshal(out.Bytes(), &staging); err != nil || !uuid.MatchString(staging.ID) {
+		t.Fatal(out.String(), err)
+	}
+	if err = command(&out, "", "collection-create", "-project", created.Project, "-environment", staging.ID, "-expires", expires); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err = command(&out, "", "project-list", "-organization", instance.Organization); err != nil || !strings.Contains(out.String(), instance.Project) || !strings.Contains(out.String(), created.Project) {
+		t.Fatal("project list", out.String(), err)
+	}
+	out.Reset()
+	if err = command(&out, "", "environment-list", "-project", created.Project); err != nil || !strings.Contains(out.String(), staging.ID) {
+		t.Fatal("environment list", out.String(), err)
+	}
+	for _, incomplete := range []string{"project-create", "project-list", "environment-create", "environment-list"} {
+		if err = command(&out, "", incomplete); err == nil {
+			t.Fatal("missing flags accepted", incomplete)
+		}
+	}
 }
 
 func TestLocalTokenCommands(t *testing.T) {

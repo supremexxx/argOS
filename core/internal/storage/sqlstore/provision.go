@@ -19,11 +19,16 @@ type InstanceSpec struct {
 	Owner        string
 }
 
+// ValidLabel accepts a bounded printable label without surrounding spaces.
+func ValidLabel(value string) bool {
+	return value != "" && len(value) <= 256 && utf8.ValidString(value) && strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
 // Validate requires bounded labels and a lowercase owner login, which login
 // matches exactly.
 func (s InstanceSpec) Validate() error {
 	for _, value := range []string{s.Organization, s.Project, s.Environment, s.Owner} {
-		if value == "" || len(value) > 256 || !utf8.ValidString(value) || strings.TrimSpace(value) != value || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		if !ValidLabel(value) {
 			return platform.Validation
 		}
 	}

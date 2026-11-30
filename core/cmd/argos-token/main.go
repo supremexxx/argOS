@@ -27,13 +27,17 @@ import (
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+const usage = "expected init, project-create, project-list, environment-create, environment-list, create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set"
+
 func run(ctx context.Context, args []string, getenv func(string) string, output io.Writer, input io.Reader, uid int) error {
 	if len(args) == 0 {
-		return errors.New("expected init, create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set")
+		return errors.New(usage)
 	}
 	operation := args[0]
-	if operation != "init" && operation != "create" && operation != "list" && operation != "revoke" && operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && operation != "collection-create" && operation != "collection-list" && operation != "collection-revoke" {
-		return errors.New("expected init, create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set")
+	switch operation {
+	case "init", "project-create", "project-list", "environment-create", "environment-list", "create", "list", "revoke", "mfa-enroll", "mfa-reset", "password-set", "collection-create", "collection-list", "collection-revoke":
+	default:
+		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet("argos-token "+operation, flag.ContinueOnError)
 	engine := flags.String("engine", "", "sqlite3 or postgres")
@@ -46,8 +50,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	expiry := flags.String("expires", "", "expiry as RFC3339 timestamp")
 	scopes := flags.String("permissions", "", "comma-separated permissions")
 	orgName := flags.String("organization-name", "", "name of the first organization")
-	slug := flags.String("project-slug", "", "slug of the first project")
-	environmentName := flags.String("environment-name", "", "name of the first environment")
+	slug := flags.String("project-slug", "", "slug of the new project")
+	environmentName := flags.String("environment-name", "", "name of the new environment")
 	login := flags.String("login", "", "lowercase login of the first owner")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -56,6 +60,22 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	if operation == "init" {
 		if flags.NArg() != 0 || spec.Validate() != nil {
 			return errors.New("organization name, project slug, environment name and lowercase owner login required")
+		}
+	} else if operation == "project-create" {
+		if flags.NArg() != 0 || !uuid.MatchString(*org) || !uuid.MatchString(*user) || !sqlstore.ValidLabel(*slug) || !sqlstore.ValidLabel(*environmentName) {
+			return errors.New("organization and owner UUIDs, project slug and environment name required")
+		}
+	} else if operation == "project-list" {
+		if flags.NArg() != 0 || !uuid.MatchString(*org) {
+			return errors.New("organization UUID required")
+		}
+	} else if operation == "environment-create" {
+		if flags.NArg() != 0 || !uuid.MatchString(*project) || !sqlstore.ValidLabel(*environmentName) {
+			return errors.New("project UUID and environment name required")
+		}
+	} else if operation == "environment-list" {
+		if flags.NArg() != 0 || !uuid.MatchString(*project) {
+			return errors.New("project UUID required")
 		}
 	} else if flags.NArg() != 0 || (operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && !uuid.MatchString(*project)) || ((operation == "mfa-enroll" || operation == "mfa-reset") && !uuid.MatchString(*org)) || (operation != "revoke" && operation != "collection-create" && operation != "collection-list" && operation != "collection-revoke" && !uuid.MatchString(*user)) || ((operation == "revoke" || operation == "collection-revoke") && !uuid.MatchString(*tokenID)) || (operation == "collection-create" && !uuid.MatchString(*environment)) {
 		return errors.New("valid project and member or token UUID required")
@@ -136,6 +156,29 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 		}
 		if err = json.NewEncoder(output).Encode(instance); err != nil {
 			return errors.New("instance initialized but output failed; read its identifiers from the database")
+		}
+		return nil
+	case "project-create", "project-list", "environment-create", "environment-list":
+		tenancy, err := sqlstore.NewTenancy(db)
+		if err != nil {
+			return err
+		}
+		var result any
+		switch operation {
+		case "project-create":
+			result, err = tenancy.CreateProject(ctx, *org, *user, *slug, *environmentName, actor)
+		case "project-list":
+			result, err = tenancy.ListProjects(ctx, *org, 1000)
+		case "environment-create":
+			result, err = tenancy.CreateEnvironment(ctx, platform.Project(*project), *environmentName, actor)
+		default:
+			result, err = tenancy.ListEnvironments(ctx, platform.Project(*project), 1000)
+		}
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", operation, platform.Public(err))
+		}
+		if err = json.NewEncoder(output).Encode(result); err != nil {
+			return errors.New("output failed after the operation; list the resources to check it")
 		}
 		return nil
 	case "collection-create":
