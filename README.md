@@ -18,6 +18,8 @@ Run `npm run test:interop` on macOS for the JavaScript, Swift and JVM wire-forma
 
 Run `npm run test:durability` for the native ACK storage contract. It uses Node SQLite and a private temporary PostgreSQL cluster. Run as a non-root user with PostgreSQL server tools accessible through `pg_config --bindir`.
 
+Run `npm run test:e2e` for the path from instance initialization through ingestion, the error worker and an authorized incident read, on SQLite and PostgreSQL. It needs the Go version in `core/go.mod` with a C compiler, OpenSSL and the same PostgreSQL server tools.
+
 ## Planned capabilities
 
 - Crash reporting, error grouping and symbolication
