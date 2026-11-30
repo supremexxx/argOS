@@ -1,4 +1,4 @@
-// argos-worker processes one event type for one configured project.
+// argos-worker processes the queued events of one configured project.
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,7 +22,6 @@ import (
 	"github.com/supremexxx/argOS/core/internal/jobs"
 	"github.com/supremexxx/argOS/core/internal/platform"
 	"github.com/supremexxx/argOS/core/internal/storage/processing"
-	"github.com/supremexxx/argOS/core/internal/storage/worker"
 )
 
 func run(ctx context.Context, args []string, getenv func(string) string) error {
@@ -29,7 +29,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	engine := flags.String("engine", "", "sqlite3 or postgres")
 	sqlitePath := flags.String("sqlite-path", "", "SQLite database path")
 	project := flags.String("project", "", "project UUID")
-	eventType := flags.String("event-type", "log.entry", "log.entry, trace.span, error.exception, error.handled or a crash.* type")
+	eventType := flags.String("event-type", "log.entry", "all, or a comma-separated list of "+strings.Join(processing.Types(), ", "))
 	owner := flags.String("owner", "", "unique worker owner")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -37,18 +37,16 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if flags.NArg() != 0 || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).MatchString(*project) || *owner == "" || len(*owner) > 256 {
 		return errors.New("engine, a lowercase project UUID and an owner of at most 256 bytes are required")
 	}
-	var handler worker.Handler
-	switch *eventType {
-	case "log.entry":
-		handler = processing.Log
-	case "trace.span":
-		handler = processing.Span
-	case "error.exception", "error.handled":
-		handler = processing.Error
-	case "crash.fatal", "crash.native", "crash.anr", "crash.hang", "crash.termination":
-		handler = processing.Crash
-	default:
-		return errors.New("unsupported event type")
+	eventTypes := processing.Types()
+	if *eventType != "all" {
+		eventTypes = strings.Split(*eventType, ",")
+		seen := map[string]bool{}
+		for _, name := range eventTypes {
+			if !processing.Supported(name) || seen[name] {
+				return errors.New("unsupported or repeated event type")
+			}
+			seen[name] = true
+		}
 	}
 	var dsn string
 	switch *engine {
@@ -84,7 +82,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if *engine == "sqlite3" {
 		db.SetMaxOpenConns(1)
 	}
-	cfg := bootstrap.Config{Database: db, Engine: *engine, Project: platform.Project(*project), Kind: "process_event", EventType: *eventType, Owner: *owner, LeaseDuration: 60 * time.Second, RenewInterval: 15 * time.Second, PollInterval: time.Second, Retry: jobs.DefaultRetryPolicy, RecoveryLimit: 100, Random: jobs.RandomJitter, Handler: handler}
+	cfg := bootstrap.Config{Database: db, Engine: *engine, Project: platform.Project(*project), Kind: "process_event", EventTypes: eventTypes, Owner: *owner, LeaseDuration: 60 * time.Second, RenewInterval: 15 * time.Second, PollInterval: time.Second, Retry: jobs.DefaultRetryPolicy, RecoveryLimit: 100, Random: jobs.RandomJitter, Handler: processing.Event}
 	if err = bootstrap.Run(ctx, cfg); err != nil {
 		return fmt.Errorf("worker stopped: %s", platform.Public(err))
 	}
