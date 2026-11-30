@@ -31,8 +31,8 @@ func TestBrowserPasswordLogin(t *testing.T) {
 			org, user, role := key("org"), key("browser-user"), key("browser-role")
 			m.ok("INSERT INTO users VALUES($1,'browser-login')", user)
 			m.ok("INSERT INTO memberships VALUES($1,$2)", org, user)
-			m.ok("INSERT INTO roles VALUES($1,$2,'project_admin')", org, role)
-			for _, p := range []string{"events.read", "issues.read", "jobs.cancel"} {
+			m.ok("INSERT INTO roles VALUES($1,$2,'organization_owner')", org, role)
+			for _, p := range []string{"events.read", "issues.read", "jobs.cancel", "issues.triage", "events.export"} {
 				m.ok("INSERT INTO grants(org_id,project_id,user_id,role_id,permission) VALUES($1,$2,$3,$4,$5)", org, project("alpha"), user, role, p)
 			}
 			hasher, err := identity.NewPasswordHasher(2)
@@ -168,6 +168,107 @@ func TestBrowserPasswordLogin(t *testing.T) {
 			if res.StatusCode != 200 {
 				t.Fatal("browser event access", res.StatusCode)
 			}
+			exportPath := eventPath + "/export"
+			exportBody := fmt.Sprintf(`{"login":"browser-login","password":%q}`, pass)
+			foreignExport := fmt.Sprintf("/api/v1/projects/%s/events/%s/export", project("beta"), key("browser-source"))
+			res = request("POST", foreignExport, exportBody, origin, payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 404 {
+				t.Fatal("cross-project export", res.StatusCode)
+			}
+			res = request("POST", exportPath, exportBody, origin, "", cookie)
+			res.Body.Close()
+			if res.StatusCode == 200 {
+				t.Fatal("export without CSRF")
+			}
+			res = request("POST", exportPath, `{"login":"browser-login","password":"wrong"}`, origin, payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 401 {
+				t.Fatal("export wrong password", res.StatusCode)
+			}
+			res = request("POST", exportPath, `{"login":"browser-login","password":"wrong","password":"wrong"}`, origin, payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 400 {
+				t.Fatal("duplicate export password", res.StatusCode)
+			}
+			var sessionCred string
+			if err = db.QueryRow("SELECT credential_id FROM credentials WHERE user_id=$1 AND kind='user_session' AND revoked_at IS NULL", user).Scan(&sessionCred); err != nil {
+				t.Fatal(err)
+			}
+			m.ok("DELETE FROM token_permissions WHERE org_id=$1 AND credential_id=$2 AND permission='events.export'", org, sessionCred)
+			res = request("POST", exportPath, exportBody, origin, payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 404 {
+				t.Fatal("export missing scope", res.StatusCode)
+			}
+			m.ok("INSERT INTO token_permissions VALUES($1,$2,'events.export')", org, sessionCred)
+			res = request("POST", exportPath, exportBody, origin, payload.CSRF, cookie)
+			exported, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if res.StatusCode != 200 || !bytes.Contains(exported, []byte(key("browser-source"))) {
+				t.Fatal("authorized export", res.StatusCode, string(exported))
+			}
+			if n := m.number("SELECT COUNT(*) FROM audit_logs WHERE action='event.export' AND resource=$1", key("browser-source")); n != 1 {
+				t.Fatal("export audit", n)
+			}
+			m.ok("UPDATE roles SET name='developer' WHERE org_id=$1 AND role_id=$2", org, role)
+			res = request("POST", exportPath, exportBody, origin, payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 404 {
+				t.Fatal("developer export", res.StatusCode)
+			}
+			m.ok("UPDATE roles SET name='organization_owner' WHERE org_id=$1 AND role_id=$2", org, role)
+			if engine == "sqlite3" {
+				m.ok(`CREATE TRIGGER deny_export BEFORE INSERT ON audit_logs WHEN NEW.action='event.export' BEGIN SELECT RAISE(ABORT,'test'); END`)
+			} else {
+				m.ok(`CREATE FUNCTION deny_export() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='event.export' THEN RAISE EXCEPTION 'test'; END IF; RETURN NEW; END $$`)
+				m.ok(`CREATE TRIGGER deny_export BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION deny_export()`)
+			}
+			res = request("POST", exportPath, exportBody, origin, payload.CSRF, cookie)
+			badExport, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if res.StatusCode != 503 || bytes.Contains(badExport, []byte(key("browser-source"))) {
+				t.Fatal("export audit failure", res.StatusCode, string(badExport))
+			}
+			if engine == "sqlite3" {
+				m.ok("DROP TRIGGER deny_export")
+			} else {
+				m.ok("DROP TRIGGER deny_export ON audit_logs")
+				m.ok("DROP FUNCTION deny_export()")
+			}
+			admin, err := sqlstore.NewTokenAdmin(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pat, err := admin.Create(ctx, project("alpha"), user, "local", time.Now().Add(time.Hour), []string{"events.export"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest("POST", server.URL+exportPath, bytes.NewBufferString(exportBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+pat.Secret)
+			req.Header.Set("Origin", origin)
+			res, err = client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != 401 {
+				t.Fatal("bearer export without session reauthentication", res.StatusCode)
+			}
+			triagePath := issuePath + "/status"
+			res = request("POST", triagePath, `{"status":"acknowledged"}`, origin, "", cookie)
+			res.Body.Close()
+			if res.StatusCode == 204 {
+				t.Fatal("triage without CSRF")
+			}
+			res = request("POST", triagePath, `{"status":"acknowledged"}`, origin, payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 204 {
+				t.Fatal("triage with CSRF", res.StatusCode)
+			}
 			m.ok("INSERT INTO jobs(project_id,job_id,job_type,idempotency_key,state,fencing_token,next_attempt_at) VALUES($1,$2,'test','browser-cancel','pending',0,0)", project("alpha"), key("browser-cancel"))
 			jobPath := fmt.Sprintf("/api/v1/projects/%s/jobs/%s/cancel", project("alpha"), key("browser-cancel"))
 			res = request("POST", jobPath, "", origin, "", cookie)
@@ -194,6 +295,11 @@ func TestBrowserPasswordLogin(t *testing.T) {
 				if res.StatusCode != 404 {
 					t.Fatal("expired MFA resource", protected, res.StatusCode)
 				}
+			}
+			res = request("POST", exportPath, exportBody, origin, payload.CSRF, cookie)
+			res.Body.Close()
+			if res.StatusCode != 404 {
+				t.Fatal("export expired MFA", res.StatusCode)
 			}
 			mfaPath := "/api/v1/session/mfa"
 			code := testOTP(secret, time.Now().Unix()/30)
@@ -277,6 +383,12 @@ func TestBrowserPasswordLogin(t *testing.T) {
 			res.Body.Close()
 			if res.StatusCode != 401 {
 				t.Fatal("password reset left session active", res.StatusCode)
+			}
+
+			res = request("POST", exportPath, exportBody, origin, second.CSRF, secondCookie)
+			res.Body.Close()
+			if res.StatusCode != 401 {
+				t.Fatal("export after password change", res.StatusCode)
 			}
 
 			// Failed renewal consumes the rotated session and cannot leave the

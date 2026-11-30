@@ -25,8 +25,8 @@ export async function openStorage({ engine, sqlitePath, connectionString }) {
   const query = async (client, sql, args = []) => db ? sqliteQuery(sql, args) : (await client.query(sql, args)).rows;
   try {
     const rows = await query(pool, "SELECT version,checksum FROM schema_migrations ORDER BY version");
-    if (rows.length !== 15) throw new Error("database migration mismatch");
-    const names = ["001_foundation", "002_job_attempts", "003_log_retention", "004_log_trace", "005_span_sources", "006_log_span", "007_error_similarity", "008_token_permissions", "009_job_priority", "010_job_diagnostic", "011_mfa", "012_job_permissions", "013_management_sessions", "014_passwords", "015_collection_scope"];
+    if (rows.length !== 16) throw new Error("database migration mismatch");
+    const names = ["001_foundation", "002_job_attempts", "003_log_retention", "004_log_trace", "005_span_sources", "006_log_span", "007_error_similarity", "008_token_permissions", "009_job_priority", "010_job_diagnostic", "011_mfa", "012_job_permissions", "013_management_sessions", "014_passwords", "015_collection_scope", "016_management_permissions"];
     for (const [index, row] of rows.entries()) {
       const path = new URL(`../core/migrations/${db ? "sqlite" : "postgres"}/${names[index]}.sql`, import.meta.url);
       if (Number(row.version) !== index + 1 || row.checksum !== createHash("sha256").update(readFileSync(path)).digest("hex")) throw new Error("database migration mismatch");

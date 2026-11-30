@@ -68,7 +68,7 @@ func (l *Login) Authenticate(ctx context.Context, username, password string, pro
 	}
 	var org string
 	var requiresMFA bool
-	err = tx.QueryRowContext(ctx, `SELECT p.org_id,EXISTS (SELECT 1 FROM grants ga JOIN roles ra ON ra.org_id=ga.org_id AND ra.role_id=ga.role_id WHERE ga.org_id=p.org_id AND ga.user_id=m.user_id AND ga.revoked_audit_id IS NULL AND lower(ra.name) NOT IN ('viewer','reader','developer')) FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE p.project_id=$1 AND m.user_id=$2 AND EXISTS (SELECT 1 FROM grants g WHERE g.project_id=p.project_id AND g.user_id=m.user_id AND g.revoked_audit_id IS NULL AND g.permission IN ('events.read','issues.read','jobs.cancel','jobs.replay'))`, project, user).Scan(&org, &requiresMFA)
+	err = tx.QueryRowContext(ctx, `SELECT p.org_id,EXISTS (SELECT 1 FROM grants ga JOIN roles ra ON ra.org_id=ga.org_id AND ra.role_id=ga.role_id WHERE ga.org_id=p.org_id AND ga.user_id=m.user_id AND ga.revoked_audit_id IS NULL AND lower(ra.name) NOT IN ('viewer','reader','developer')) FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE p.project_id=$1 AND m.user_id=$2 AND EXISTS (SELECT 1 FROM grants g WHERE g.project_id=p.project_id AND g.user_id=m.user_id AND g.revoked_audit_id IS NULL AND g.permission IN ('events.read','issues.read','jobs.cancel','jobs.replay','issues.triage','events.export'))`, project, user).Scan(&org, &requiresMFA)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, platform.Unauthorized
 	}
@@ -82,7 +82,7 @@ func (l *Login) Authenticate(ctx context.Context, username, password string, pro
 	if err != nil {
 		return empty, dbError(ctx, err)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO token_permissions(org_id,credential_id,permission) SELECT DISTINCT g.org_id,c.credential_id,g.permission FROM grants g JOIN credentials c ON c.org_id=g.org_id AND c.user_id=g.user_id AND c.project_id=g.project_id WHERE c.credential_id=$1 AND g.project_id=$2 AND g.user_id=$3 AND g.revoked_audit_id IS NULL AND g.permission IN ('events.read','issues.read','jobs.cancel','jobs.replay')`, credential, project, user)
+	_, err = tx.ExecContext(ctx, `INSERT INTO token_permissions(org_id,credential_id,permission) SELECT DISTINCT g.org_id,c.credential_id,g.permission FROM grants g JOIN credentials c ON c.org_id=g.org_id AND c.user_id=g.user_id AND c.project_id=g.project_id WHERE c.credential_id=$1 AND g.project_id=$2 AND g.user_id=$3 AND g.revoked_audit_id IS NULL AND g.permission IN ('events.read','issues.read','jobs.cancel','jobs.replay','issues.triage','events.export')`, credential, project, user)
 	if err != nil {
 		return empty, dbError(ctx, err)
 	}

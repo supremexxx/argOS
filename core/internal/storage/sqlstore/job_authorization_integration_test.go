@@ -153,7 +153,7 @@ func TestJobPermissionMigration(t *testing.T) {
 				m.ok("CREATE TABLE token_permissions(org_id UUID NOT NULL,credential_id UUID NOT NULL,permission TEXT NOT NULL CHECK(permission IN ('events.read','issues.read')),PRIMARY KEY(org_id,credential_id,permission),FOREIGN KEY(org_id,credential_id) REFERENCES credentials(org_id,credential_id) ON DELETE CASCADE)")
 			}
 			m.ok("INSERT INTO token_permissions VALUES($1,$2,'events.read')", org, token.ID)
-			m.ok("DELETE FROM schema_migrations WHERE version=12")
+			m.ok("DELETE FROM schema_migrations WHERE version IN (12,16)")
 			if err = migrations.Apply(ctx, db, engine); err != nil {
 				t.Fatal(err)
 			}
@@ -161,6 +161,8 @@ func TestJobPermissionMigration(t *testing.T) {
 				t.Fatal("existing scope lost")
 			}
 			m.ok("INSERT INTO token_permissions VALUES($1,$2,'jobs.cancel')", org, token.ID)
+			m.ok("INSERT INTO token_permissions VALUES($1,$2,'issues.triage')", org, token.ID)
+			m.ok("INSERT INTO token_permissions VALUES($1,$2,'events.export')", org, token.ID)
 		})
 	}
 }

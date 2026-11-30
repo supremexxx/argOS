@@ -41,6 +41,50 @@ func (s *JobStore) ChangeAuthorized(ctx context.Context, principal identity.Prin
 		return dbError(ctx, err)
 	}
 	defer tx.Rollback()
+	if err = s.authorizeMutation(ctx, tx, member, project, permission, operation, false); err != nil {
+		return err
+	}
+	var set, states string
+	if action == jobs.Cancel {
+		set = "state=CASE WHEN state='running' THEN 'cancel_requested' ELSE 'cancelled' END"
+		states = "'pending','retry_wait','running'"
+	} else {
+		set = "state='pending',attempt=0,next_attempt_at=(" + s.now + ")"
+		states = "'dead_letter'"
+	}
+	result, err := tx.ExecContext(ctx, s.query(`UPDATE jobs SET `+set+` WHERE project_id=$1 AND job_id=$2 AND state IN (`+states+`)`), project, jobID)
+	if err != nil {
+		return dbError(ctx, err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return dbError(ctx, err)
+	}
+	if n != 1 {
+		var exists int
+		err = tx.QueryRowContext(ctx, s.query(`SELECT 1 FROM jobs WHERE project_id=$1 AND job_id=$2`), project, jobID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return platform.NotFound
+		}
+		if err != nil {
+			return dbError(ctx, err)
+		}
+		return platform.Conflict
+	}
+	actor := "token:" + member.CredentialID
+	_, err = tx.ExecContext(ctx, s.query(`INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,$3,$4,'success',$5,(`+s.now+`))`), member.OrganizationID, audit, actor, string(action), jobID)
+	if err != nil {
+		return dbError(ctx, err)
+	}
+	if err = tx.Commit(); err != nil {
+		return dbError(ctx, err)
+	}
+	return nil
+}
+
+// authorizeMutation rechecks and locks the credential, session, grants, role,
+// and MFA proof inside the caller's mutation transaction.
+func (s *JobStore) authorizeMutation(ctx context.Context, tx *sql.Tx, member identity.Member, project platform.Project, permission string, operation authorization.Operation, reauthenticated bool) error {
 	// The credential lock prevents concurrent revocation during authorization.
 	q := `UPDATE credentials SET expires_at=expires_at WHERE org_id=$1 AND credential_id=$2 AND user_id=$3 AND project_id=$4 AND kind IN ('token','user_session') AND revoked_at IS NULL AND expires_at>(` + s.now + `)`
 	result, err := tx.ExecContext(ctx, s.query(q), member.OrganizationID, member.CredentialID, member.UserID, project)
@@ -134,7 +178,7 @@ func (s *JobStore) ChangeAuthorized(ctx context.Context, principal identity.Prin
 		default:
 			continue
 		}
-		decision, e := authorization.Evaluate(ctx, authorization.Request{Authenticated: true, Active: true, Role: role, PrincipalOrganization: member.OrganizationID, ResourceOrganization: member.OrganizationID, PrincipalProject: project, ResourceProject: project, Operation: operation, Granted: true, Token: true, TokenAllows: true, MFARequired: entry.required, MFAAuthenticated: verified})
+		decision, e := authorization.Evaluate(ctx, authorization.Request{Authenticated: true, Active: true, Role: role, PrincipalOrganization: member.OrganizationID, ResourceOrganization: member.OrganizationID, PrincipalProject: project, ResourceProject: project, Operation: operation, Granted: true, Token: true, TokenAllows: true, MFARequired: entry.required, MFAAuthenticated: verified, Reauthenticated: reauthenticated})
 		if e == nil && decision.Audit {
 			allowed = true
 			break
@@ -142,41 +186,6 @@ func (s *JobStore) ChangeAuthorized(ctx context.Context, principal identity.Prin
 	}
 	if !allowed {
 		return platform.Forbidden
-	}
-	var set, states string
-	if action == jobs.Cancel {
-		set = "state=CASE WHEN state='running' THEN 'cancel_requested' ELSE 'cancelled' END"
-		states = "'pending','retry_wait','running'"
-	} else {
-		set = "state='pending',attempt=0,next_attempt_at=(" + s.now + ")"
-		states = "'dead_letter'"
-	}
-	result, err = tx.ExecContext(ctx, s.query(`UPDATE jobs SET `+set+` WHERE project_id=$1 AND job_id=$2 AND state IN (`+states+`)`), project, jobID)
-	if err != nil {
-		return dbError(ctx, err)
-	}
-	n, err = result.RowsAffected()
-	if err != nil {
-		return dbError(ctx, err)
-	}
-	if n != 1 {
-		var exists int
-		err = tx.QueryRowContext(ctx, s.query(`SELECT 1 FROM jobs WHERE project_id=$1 AND job_id=$2`), project, jobID).Scan(&exists)
-		if errors.Is(err, sql.ErrNoRows) {
-			return platform.NotFound
-		}
-		if err != nil {
-			return dbError(ctx, err)
-		}
-		return platform.Conflict
-	}
-	actor := "token:" + member.CredentialID
-	_, err = tx.ExecContext(ctx, s.query(`INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,$3,$4,'success',$5,(`+s.now+`))`), member.OrganizationID, audit, actor, string(action), jobID)
-	if err != nil {
-		return dbError(ctx, err)
-	}
-	if err = tx.Commit(); err != nil {
-		return dbError(ctx, err)
 	}
 	return nil
 }

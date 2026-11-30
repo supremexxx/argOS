@@ -116,5 +116,5 @@ func Evaluate(ctx context.Context, r Request) (Decision, error) {
 	if !allowed {
 		return Decision{}, platform.Forbidden
 	}
-	return Decision{Audit: sensitive || r.Operation == ManageOrganization || r.Operation == ManageProjectMembers || r.Operation == ConfigureProject || r.Operation == ImportArtifact || jobOperation}, nil
+	return Decision{Audit: sensitive || r.Operation == ManageOrganization || r.Operation == ManageProjectMembers || r.Operation == ConfigureProject || r.Operation == ImportArtifact || jobOperation || r.Operation == Triage}, nil
 }

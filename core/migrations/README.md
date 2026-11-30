@@ -83,3 +83,5 @@ Migration 13 adds server-side management session records with hashed session and
 Migration 14 adds per-user password hashes, random salts and bounded failed-attempt state.
 
 Migration 15 associates collection keys with one server-selected project and environment. Its composite foreign keys prevent a scope from referring to another project's credential or environment. The deduplication receipt retains the environment after raw-event retention, so retries cannot silently cross environment boundaries.
+
+Migration 16 adds explicit `issues.triage` and `events.export` credential permissions while preserving existing permissions.

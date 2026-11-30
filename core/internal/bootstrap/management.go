@@ -65,6 +65,7 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 	jobEndpoint := transport.JobsHandler{Auth: auth, Jobs: jobStore}
 	eventEndpoint := transport.EventHandler{Auth: auth, Events: access}
 	issueEndpoint := transport.IssueHandler{Auth: auth, Issues: access}
+	triageEndpoint := transport.IssueTriageHandler{Auth: auth, Issues: jobStore}
 	if len(cursorKey) == 0 {
 		cursorKey = make([]byte, 32)
 		if _, err = rand.Read(cursorKey); err != nil {
@@ -76,10 +77,30 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 		return nil, err
 	}
 	listEndpoint := transport.EventListHandler{Auth: auth, Access: access, Events: eventStore}
+	var exportEndpoint http.Handler
+	if origin != "" {
+		hasher, err := identity.NewPasswordHasher(2)
+		if err != nil {
+			return nil, err
+		}
+		passwords, err := sqlstore.NewPasswords(db, hasher)
+		if err != nil {
+			return nil, err
+		}
+		exporter, err := sqlstore.NewEventExporter(jobStore, passwords)
+		if err != nil {
+			return nil, err
+		}
+		exportEndpoint = transport.EventExportHandler{Auth: auth, Exporter: exporter}
+	}
 	mux.HandleFunc("/api/v1/projects/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		if len(parts) > 4 && parts[4] == "jobs" {
 			jobEndpoint.ServeHTTP(w, r)
+			return
+		}
+		if len(parts) == 7 && parts[4] == "events" && parts[6] == "export" && exportEndpoint != nil {
+			exportEndpoint.ServeHTTP(w, r)
 			return
 		}
 		if len(parts) == 5 && parts[4] == "events" {
@@ -88,6 +109,10 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 		}
 		if len(parts) == 6 && parts[4] == "events" {
 			eventEndpoint.ServeHTTP(w, r)
+			return
+		}
+		if len(parts) == 7 && parts[4] == "issues" && parts[6] == "status" {
+			triageEndpoint.ServeHTTP(w, r)
 			return
 		}
 		if len(parts) == 6 && parts[4] == "issues" {

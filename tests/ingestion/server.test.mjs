@@ -16,7 +16,7 @@ import { filterForPersistence } from "../../protocol/contracts/v1/privacy.mjs";
 import envelope from "../../protocol/fixtures/v1/valid-error-envelope.json" with { type: "json" };
 
 const org="00000000-0000-4000-8000-000000000001", project="00000000-0000-4000-8000-000000000002", env="00000000-0000-4000-8000-000000000003", key="00000000-0000-4000-8000-000000000004";
-const names=["001_foundation","002_job_attempts","003_log_retention","004_log_trace","005_span_sources","006_log_span","007_error_similarity","008_token_permissions","009_job_priority","010_job_diagnostic","011_mfa","012_job_permissions","013_management_sessions","014_passwords","015_collection_scope"];
+const names=["001_foundation","002_job_attempts","003_log_retention","004_log_trace","005_span_sources","006_log_span","007_error_similarity","008_token_permissions","009_job_priority","010_job_diagnostic","011_mfa","012_job_permissions","013_management_sessions","014_passwords","015_collection_scope", "016_management_permissions"];
 
 for (const engine of ["sqlite3","postgres"]) test(`${engine} ingestion HTTPS to durable scoped ACK`, async t => {
   const dir=await mkdtemp("/tmp/argos-ingest-"); let pgCtl, client, db, server;

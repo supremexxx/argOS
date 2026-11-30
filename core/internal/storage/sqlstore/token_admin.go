@@ -48,12 +48,12 @@ func randomID() (string, error) {
 func (a *TokenAdmin) Create(ctx context.Context, project platform.Project, user, actor string, expires time.Time, permissions []string) (CreatedToken, error) {
 	var out CreatedToken
 	now := time.Now().UTC()
-	if project == "" || user == "" || actor == "" || len(actor) > 256 || !expires.After(now) || len(permissions) < 1 || len(permissions) > 4 {
+	if project == "" || user == "" || actor == "" || len(actor) > 256 || !expires.After(now) || len(permissions) < 1 || len(permissions) > 6 {
 		return out, platform.Validation
 	}
 	seen := map[string]bool{}
 	for _, p := range permissions {
-		if (p != "events.read" && p != "issues.read" && p != "jobs.cancel" && p != "jobs.replay") || seen[p] {
+		if (p != "events.read" && p != "issues.read" && p != "jobs.cancel" && p != "jobs.replay" && p != "issues.triage" && p != "events.export") || seen[p] {
 			return out, platform.Validation
 		}
 		seen[p] = true
