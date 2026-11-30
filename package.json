@@ -12,7 +12,8 @@
     "test:interop": "node --test tests/conformance/roundtrip.test.mjs",
     "test:durability": "node --test tests/ack-storage/durability.test.mjs",
     "check": "node scripts/check-repository.mjs",
-    "test:ingestion": "node --test tests/ingestion/server.test.mjs"
+    "test:ingestion": "node --test tests/ingestion/server.test.mjs",
+    "test:e2e": "node --test tests/e2e/pipeline.test.mjs"
   },
   "dependencies": {
     "ajv": "8.20.0",

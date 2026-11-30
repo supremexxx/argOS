@@ -40,6 +40,23 @@ jobs:
       - run: npm run test:durability
       - run: npm run test:ingestion
 
+  end-to-end:
+    name: Ingestion to incident on SQLite and PostgreSQL
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts
+      - run: go mod download && go mod verify
+        working-directory: core
+      - run: npm run test:e2e
+
   sdk-interop:
     name: Cross-SDK wire fixtures
     runs-on: macos-15
