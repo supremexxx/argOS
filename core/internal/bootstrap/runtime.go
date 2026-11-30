@@ -19,7 +19,7 @@ type Config struct {
 	Engine                                     string
 	Project                                    platform.Project
 	Kind, Owner                                string
-	EventType                                  string
+	EventTypes                                 []string
 	LeaseDuration, RenewInterval, PollInterval time.Duration
 	Retry                                      jobs.RetryPolicy
 	RecoveryLimit                              int
@@ -35,8 +35,8 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if cfg.EventType != "" {
-		store, err = sqlstore.NewEventJobStore(cfg.Database, cfg.Engine, cfg.EventType)
+	if len(cfg.EventTypes) > 0 {
+		store, err = sqlstore.NewEventJobStore(cfg.Database, cfg.Engine, cfg.EventTypes...)
 		if err != nil {
 			return err
 		}

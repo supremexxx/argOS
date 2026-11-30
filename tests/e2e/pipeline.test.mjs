@@ -167,7 +167,7 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
 
   // Crashes group on the listed function; an unlisted one stays on its own.
   const crashes = await ingest(catalog, [crashEvent(checkout, "0x10"), crashEvent(checkout, "0x20"), crashEvent(signIn, "0x10"), crashEvent(signIn, "0x10")]);
-  await processJobs(9, "crash.fatal");
+  await processJobs(9, "all");
   const [crashed, again, unlisted, otherUnlisted] = [await issueOf(crashes[0]), await issueOf(crashes[1]), await issueOf(crashes[2]), await issueOf(crashes[3])];
   assert.equal(again, crashed);
   assert.equal(new Set([crashed, unlisted, otherUnlisted, incident]).size, 4);

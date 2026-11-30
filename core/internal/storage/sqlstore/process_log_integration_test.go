@@ -35,7 +35,7 @@ func TestLogProcessing(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cfg := bootstrap.Config{Database: db, Engine: engine, Project: project("alpha"), Kind: "process_event", EventType: "log.entry", Owner: "worker", LeaseDuration: time.Second, RenewInterval: 100 * time.Millisecond, PollInterval: 10 * time.Millisecond, Retry: jobs.DefaultRetryPolicy, RecoveryLimit: 10, Random: jobs.RandomJitter, Handler: processing.Log}
+			cfg := bootstrap.Config{Database: db, Engine: engine, Project: project("alpha"), Kind: "process_event", EventTypes: []string{"log.entry"}, Owner: "worker", LeaseDuration: time.Second, RenewInterval: 100 * time.Millisecond, PollInterval: 10 * time.Millisecond, Retry: jobs.DefaultRetryPolicy, RecoveryLimit: 10, Random: jobs.RandomJitter, Handler: processing.Log}
 			runctx, cancel := context.WithCancel(ctx)
 			done := make(chan error, 1)
 			go func() { done <- bootstrap.Run(runctx, cfg) }()

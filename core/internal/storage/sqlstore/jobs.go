@@ -14,10 +14,10 @@ import (
 
 // JobStore uses the database's clock for all lease decisions.
 type JobStore struct {
-	db        *sql.DB
-	now       string
-	sqlite    bool
-	eventType string
+	db         *sql.DB
+	now        string
+	sqlite     bool
+	eventTypes []string
 }
 
 func NewJobStore(db *sql.DB, engine string) (*JobStore, error) {
@@ -34,22 +34,42 @@ func NewJobStore(db *sql.DB, engine string) (*JobStore, error) {
 	}
 }
 
-// NewEventJobStore limits process_event claims to a supported event type.
-func NewEventJobStore(db *sql.DB, engine, eventType string) (*JobStore, error) {
-	if eventType == "" {
+const maxEventTypes = 16
+
+// NewEventJobStore limits process_event claims and expiry recovery to the given
+// event types.
+func NewEventJobStore(db *sql.DB, engine string, eventTypes ...string) (*JobStore, error) {
+	if len(eventTypes) < 1 || len(eventTypes) > maxEventTypes {
 		return nil, platform.Validation
+	}
+	for _, eventType := range eventTypes {
+		if eventType == "" {
+			return nil, platform.Validation
+		}
 	}
 	store, err := NewJobStore(db, engine)
 	if err != nil {
 		return nil, err
 	}
-	store.eventType = eventType
+	store.eventTypes = append([]string(nil), eventTypes...)
 	return store, nil
+}
+
+// eventFilter is the condition limiting a job query to the store's event types.
+// It numbers their parameters from first and appends their values to args.
+func (s *JobStore) eventFilter(first int, args []any) (string, []any) {
+	marks := make([]string, len(s.eventTypes))
+	for i, eventType := range s.eventTypes {
+		marks[i] = fmt.Sprintf("$%d", first+i)
+		args = append(args, eventType)
+	}
+	return "AND EXISTS (SELECT 1 FROM events e WHERE e.project_id=jobs.project_id AND e.event_id=jobs.job_id AND e.event_type IN (" + strings.Join(marks, ",") + ")) ", args
 }
 
 func (s *JobStore) query(q string) string {
 	if s.sqlite {
-		for i := 1; i <= 9; i++ {
+		// Highest first, so that $1 does not rewrite the start of $10.
+		for i := 4 + maxEventTypes; i >= 1; i-- {
 			q = strings.ReplaceAll(q, fmt.Sprintf("$%d", i), fmt.Sprintf("?%d", i))
 		}
 	}
@@ -64,12 +84,13 @@ func (s *JobStore) Claim(ctx context.Context, project platform.Project, kind, ow
 	}
 	q := `UPDATE jobs SET state='running',lease_owner=$3,lease_until=(` + s.now + `)+$4,fencing_token=fencing_token+1,attempt=attempt+1 WHERE project_id=$1 AND job_id=(SELECT job_id FROM jobs WHERE project_id=$1 AND job_type=$2 AND state='pending' AND next_attempt_at<=(` + s.now + `) ORDER BY priority + CASE WHEN next_attempt_at < 0 THEN 1000000000 ELSE CAST(((` + s.now + `)-next_attempt_at)/60000000 AS BIGINT) END DESC,next_attempt_at,job_id LIMIT 1) AND state='pending' RETURNING job_id,fencing_token,lease_until,attempt`
 	args := []any{project, kind, owner, duration.Microseconds()}
-	if s.eventType != "" {
+	if len(s.eventTypes) > 0 {
 		if kind != "process_event" {
 			return lease, platform.Validation
 		}
-		q = strings.Replace(q, "AND next_attempt_at<=", "AND EXISTS (SELECT 1 FROM events e WHERE e.project_id=jobs.project_id AND e.event_id=jobs.job_id AND e.event_type=$5) AND next_attempt_at<=", 1)
-		args = append(args, s.eventType)
+		var filter string
+		filter, args = s.eventFilter(5, args)
+		q = strings.Replace(q, "AND next_attempt_at<=", filter+"AND next_attempt_at<=", 1)
 	}
 	var until int64
 	err := s.db.QueryRowContext(ctx, s.query(q), args...).Scan(&lease.JobID, &lease.Fence, &until, &lease.Attempt)
@@ -229,7 +250,7 @@ func (s *JobStore) FailWithReason(ctx context.Context, lease jobs.Lease, permane
 	return nil
 }
 
-// RecoverExpiredWithRetry recovers at most limit expired jobs of one type.
+// RecoverExpiredWithRetry recovers at most limit expired jobs of one job type.
 // Each update commits independently; count reports completed updates on error.
 // Concurrent renewals, claims, and recovery workers are protected by the
 // conditional update against the observed fence, attempt, and storage clock.
@@ -243,12 +264,13 @@ func (s *JobStore) RecoverExpiredWithRetry(ctx context.Context, project platform
 	}
 	query := `SELECT job_id,fencing_token,attempt,state FROM jobs WHERE project_id=$1 AND job_type=$2 AND state IN ('running','cancel_requested') AND lease_until<=(` + s.now + `) ORDER BY lease_until,job_id LIMIT $3`
 	args := []any{project, kind, limit}
-	if s.eventType != "" {
+	if len(s.eventTypes) > 0 {
 		if kind != "process_event" {
 			return 0, platform.Validation
 		}
-		query = strings.Replace(query, "AND state IN", "AND EXISTS (SELECT 1 FROM events e WHERE e.project_id=jobs.project_id AND e.event_id=jobs.job_id AND e.event_type=$4) AND state IN", 1)
-		args = append(args, s.eventType)
+		var filter string
+		filter, args = s.eventFilter(4, args)
+		query = strings.Replace(query, "AND state IN", filter+"AND state IN", 1)
 	}
 	rows, err := s.db.QueryContext(ctx, s.query(query), args...)
 	if err != nil {
