@@ -21,4 +21,27 @@ const policy = createPrivacyPolicy({
 
 The vocabulary forms part of the trusted configuration. Populate it from reviewed constants; learning labels from telemetry would defeat the filter. Optional attributes are limited to approved values of `phase`, `source` and `reason`. Approved breadcrumb names retain order. Free-form breadcrumb context is discarded. Both sinks receive detached data. Validation diagnostics omit input values and dynamic field names. A sink failure stops processing with a fixed error; earlier successful writes may exist. Durable acknowledgment and retry deduplication belong to the storage implementation.
 
+## Native ingestion configuration
+
+The ingestion server applies the redact-everything default unless `ARGOS_PRIVACY_CATALOG` names a UTF-8 JSON file. The file maps a lowercase project UUID to the same catalog object that `createPrivacyPolicy` accepts:
+
+```json
+{
+  "00000000-0000-4000-8000-000000000002": {
+    "application.id": ["example.test"],
+    "sdk.name": ["synthetic"],
+    "payload.type": ["ExampleError"],
+    "payload.frames[].function": ["loadItems"]
+  }
+}
+```
+
+`catalogPaths` in `privacy.mjs` lists the accepted field paths. Free-form messages and raw stack text cannot be listed. The server reads the file once at startup and refuses to start on an unreadable file, a malformed entry or an unknown path. Restart it after a change. Replicas serving one project need the same file.
+
+Error grouping compares filtered values. Errors that differ only in unlisted type, frame or cause values share an incident, so list the values that must separate incidents, within the limit of 100 per path. Without a catalog, errors whose frames and causes have the same shape share one incident.
+
+A catalog change applies to events received afterwards. Stored events and their grouping are unchanged. The deduplication digest covers filtered content, so a retry that crosses a change to one of its values returns `id_conflict` and the stored original is kept.
+
+## Verification
+
 The conformance tests inspect the serialized bytes written to a temporary file, including when a sender bypasses SDK filtering. Native queue purge after consent withdrawal, trusted ID generation, artifact filtering and database integration are separate runtime work.

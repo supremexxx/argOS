@@ -33,6 +33,21 @@ const attributeKeys = ["phase", "source", "reason"];
 const marker = "[redacted]";
 const limit = 256 * 1024;
 
+function pathsOf(rule, path) {
+  if (rule === label || rule === "route") return [path];
+  if (Array.isArray(rule)) return pathsOf(rule[0], path + "[]");
+  if (typeof rule !== "object") return [];
+  return Object.entries(rule).flatMap(([key, child]) => pathsOf(child, path ? path + "." + key : key));
+}
+
+// Every path a catalog can open. Configuration loaders use it to reject typos.
+export const catalogPaths = Object.freeze([...new Set([
+  ...pathsOf(common, ""),
+  ...Object.values(families).flatMap(payload => pathsOf(payload, "payload")),
+  ...attributeKeys.map(key => "attributes." + key),
+  "breadcrumbs[].name"
+])]);
+
 // Catalogs come from trusted local build metadata or server configuration.
 // Match the whole value at its specific path; never learn values from events.
 export function createPrivacyPolicy(catalog = {}) {
