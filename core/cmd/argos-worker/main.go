@@ -1,4 +1,4 @@
-// argos-worker runs the log.entry or trace.span projection for one configured project.
+// argos-worker processes one event type for one configured project.
 package main
 
 import (
@@ -21,6 +21,7 @@ import (
 	"github.com/supremexxx/argOS/core/internal/jobs"
 	"github.com/supremexxx/argOS/core/internal/platform"
 	"github.com/supremexxx/argOS/core/internal/storage/processing"
+	"github.com/supremexxx/argOS/core/internal/storage/worker"
 )
 
 func run(ctx context.Context, args []string, getenv func(string) string) error {
@@ -28,7 +29,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	engine := flags.String("engine", "", "sqlite3 or postgres")
 	sqlitePath := flags.String("sqlite-path", "", "SQLite database path")
 	project := flags.String("project", "", "project UUID")
-	eventType := flags.String("event-type", "log.entry", "log.entry, trace.span, error.exception or error.handled")
+	eventType := flags.String("event-type", "log.entry", "log.entry, trace.span, error.exception, error.handled or a crash.* type")
 	owner := flags.String("owner", "", "unique worker owner")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -36,15 +37,18 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if flags.NArg() != 0 || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).MatchString(*project) || *owner == "" || len(*owner) > 256 {
 		return errors.New("engine, a lowercase project UUID and an owner of at most 256 bytes are required")
 	}
-	if *eventType != "log.entry" && *eventType != "trace.span" && *eventType != "error.exception" && *eventType != "error.handled" {
-		return errors.New("unsupported event type")
-	}
-	handler := processing.Log
-	if *eventType == "trace.span" {
+	var handler worker.Handler
+	switch *eventType {
+	case "log.entry":
+		handler = processing.Log
+	case "trace.span":
 		handler = processing.Span
-	}
-	if *eventType == "error.exception" || *eventType == "error.handled" {
+	case "error.exception", "error.handled":
 		handler = processing.Error
+	case "crash.fatal", "crash.native", "crash.anr", "crash.hang", "crash.termination":
+		handler = processing.Crash
+	default:
+		return errors.New("unsupported event type")
 	}
 	var dsn string
 	switch *engine {

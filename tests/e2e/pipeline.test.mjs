@@ -121,21 +121,21 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   const cert = join(dir, "cert.pem"), tlsKey = join(dir, "key.pem");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", tlsKey, "-out", cert, "-subj", "/CN=localhost", "-days", "1"], { stdio: "ignore" });
 
-  async function ingest(privacyCatalogPath, errors) {
+  const errorEvent = ([type, name]) => ({ event_type: "error.exception", payload: { type, message: "synthetic private message", handled: false, causes: [], frames: [{ function: name, file: "app.js", line: 1 }] } });
+  const crashEvent = ([, name], address) => ({ event_type: "crash.fatal", payload: { category: "fatal", source: "test_lab", confidence: "high", threads: [{ id: "main", frames: [{ function: name, address }] }] } });
+
+  async function ingest(privacyCatalogPath, bodies) {
     if (ingestion) await new Promise(resolve => ingestion.close(resolve));
     ingestion = await startIngestion({ engine, sqlitePath, connectionString, certPath: cert, keyPath: tlsKey, privacyCatalogPath, port: 0 });
-    const events = errors.map(([type, name]) => ({
-      ...envelope.events[0], event_id: randomUUID(), event_type: "error.exception",
-      payload: { type, message: "synthetic private message", handled: false, causes: [], frames: [{ function: name, file: "app.js", line: 1 }] }
-    }));
+    const events = bodies.map(body => ({ ...envelope.events[0], ...body, event_id: randomUUID() }));
     const reply = await https(ingestion.address().port, "POST", "/api/ingest/v1/envelopes", collectionKey, { ...envelope, events });
     assert.equal(reply.status, 200);
     assert.deepEqual(reply.body.results.map(result => result.status), events.map(() => "accepted"));
     return events.map(event => event.event_id);
   }
 
-  async function processJobs(expected) {
-    const worker = start("argos-worker", [...database, "-project", project, "-owner", "e2e-worker", "-event-type", "error.exception"], env);
+  async function processJobs(expected, eventType = "error.exception") {
+    const worker = start("argos-worker", [...database, "-project", project, "-owner", "e2e-worker", "-event-type", eventType], env);
     running.push(worker);
     await worker.until(async () => await count("SELECT COUNT(*) AS n FROM jobs WHERE state='succeeded'") === expected);
     running.pop();
@@ -147,13 +147,16 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   const checkout = ["CheckoutError", "submitOrder"], signIn = ["LoginError", "signIn"];
 
   // Without a catalog every label is redacted, so distinct errors collapse.
-  const [first, second] = await ingest(undefined, [checkout, signIn]);
+  const [first, second] = await ingest(undefined, [checkout, signIn].map(errorEvent));
   await processJobs(2);
   assert.equal(await issueOf(first), await issueOf(second));
 
   const catalog = join(dir, "privacy.json");
-  await writeFile(catalog, JSON.stringify({ [project]: { "payload.type": [checkout[0], signIn[0]], "payload.frames[].function": [checkout[1], signIn[1]] } }));
-  const [third, fourth, fifth] = await ingest(catalog, [checkout, signIn, checkout]);
+  await writeFile(catalog, JSON.stringify({ [project]: {
+    "payload.type": [checkout[0], signIn[0]], "payload.frames[].function": [checkout[1], signIn[1]],
+    "payload.category": ["fatal"], "payload.threads[].frames[].function": [checkout[1]]
+  } }));
+  const [third, fourth, fifth] = await ingest(catalog, [checkout, signIn, checkout].map(errorEvent));
   await processJobs(5);
   const incident = await issueOf(third);
   assert.equal(await issueOf(fifth), incident);
@@ -161,6 +164,14 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   assert.notEqual(await issueOf(first), incident);
   assert.equal(await count("SELECT COUNT(*) AS n FROM issues"), 3);
   assert((await query("SELECT body FROM event_payloads")).every(row => !row.body.includes("synthetic private message")));
+
+  // Crashes group on the listed function; an unlisted one stays on its own.
+  const crashes = await ingest(catalog, [crashEvent(checkout, "0x10"), crashEvent(checkout, "0x20"), crashEvent(signIn, "0x10"), crashEvent(signIn, "0x10")]);
+  await processJobs(9, "crash.fatal");
+  const [crashed, again, unlisted, otherUnlisted] = [await issueOf(crashes[0]), await issueOf(crashes[1]), await issueOf(crashes[2]), await issueOf(crashes[3])];
+  assert.equal(again, crashed);
+  assert.equal(new Set([crashed, unlisted, otherUnlisted, incident]).size, 4);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM issues"), 6);
 
   const port = await freePort();
   const management = start("argos-management", [...database, "-listen", `127.0.0.1:${port}`, "-tls-cert", cert, "-tls-key", tlsKey], env);
