@@ -178,6 +178,7 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   running.push(management);
   const path = `/api/v1/projects/${project}/issues/${incident}`;
   await management.until(() => https(port, "GET", path, token).then(() => true, () => false));
+  for (const target of [port, ingestion.address().port]) assert.equal((await https(target, "GET", "/health/ready", "none")).status, 200);
   assert.equal((await https(port, "GET", path, collectionKey)).status, 401);
   assert.equal((await https(port, "GET", path, token)).status, 404);
   assert.equal((await https(port, "POST", "/api/v1/mfa/verify", token, { code: totp(factor, Math.floor(Date.now() / 30000)) })).status, 204);
