@@ -19,14 +19,16 @@ export async function openStorage({ engine, sqlitePath, connectionString }) {
     db = new DatabaseSync(sqlitePath);
     db.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL");
   } else if (engine === "postgres" && connectionString) {
-    pool = new Pool({ connectionString, max: 10 });
+    pool = new Pool({ connectionString, max: 10, connectionTimeoutMillis: 5000 });
+    // A dropped idle connection must not end the process; the next query reconnects.
+    pool.on("error", () => {});
   } else throw new Error("database configuration invalid");
   const sqliteQuery = (sql, args = []) => db.prepare(sql.replace(/\$(\d+)/g, "?$1")).all(...args);
   const query = async (client, sql, args = []) => db ? sqliteQuery(sql, args) : (await client.query(sql, args)).rows;
+  const names = ["001_foundation", "002_job_attempts", "003_log_retention", "004_log_trace", "005_span_sources", "006_log_span", "007_error_similarity", "008_token_permissions", "009_job_priority", "010_job_diagnostic", "011_mfa", "012_job_permissions", "013_management_sessions", "014_passwords", "015_collection_scope", "016_management_permissions"];
   try {
     const rows = await query(pool, "SELECT version,checksum FROM schema_migrations ORDER BY version");
-    if (rows.length !== 16) throw new Error("database migration mismatch");
-    const names = ["001_foundation", "002_job_attempts", "003_log_retention", "004_log_trace", "005_span_sources", "006_log_span", "007_error_similarity", "008_token_permissions", "009_job_priority", "010_job_diagnostic", "011_mfa", "012_job_permissions", "013_management_sessions", "014_passwords", "015_collection_scope", "016_management_permissions"];
+    if (rows.length !== names.length) throw new Error("database migration mismatch");
     for (const [index, row] of rows.entries()) {
       const path = new URL(`../core/migrations/${db ? "sqlite" : "postgres"}/${names[index]}.sql`, import.meta.url);
       if (Number(row.version) !== index + 1 || row.checksum !== createHash("sha256").update(readFileSync(path)).digest("hex")) throw new Error("database migration mismatch");
@@ -93,5 +95,10 @@ export async function openStorage({ engine, sqlitePath, connectionString }) {
       await client.query("COMMIT"); return outcome;
     } catch (error) { try { await client.query("ROLLBACK"); } catch {} throw error; } finally { client.release(); }
   }
-  return { resolve, commit: (scope,event) => db ? sqliteCommit(scope,event) : pgCommit(scope,event), close: () => db ? db.close() : pool.end() };
+  // The database answers and holds the expected schema version.
+  async function ready() {
+    const [row] = await query(pool, "SELECT MAX(version) AS version FROM schema_migrations");
+    return Number(row?.version) === names.length;
+  }
+  return { resolve, ready, commit: (scope,event) => db ? sqliteCommit(scope,event) : pgCommit(scope,event), close: () => db ? db.close() : pool.end() };
 }

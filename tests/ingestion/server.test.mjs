@@ -115,6 +115,25 @@ for (const engine of ["sqlite3","postgres"]) test(`${engine} ingestion HTTPS to 
     assert.equal(Number((await run("SELECT COUNT(*) AS n FROM events WHERE event_id=$1",[late.event_id]))[0].n),0);
   } finally { await storage.close(); }
   assert.equal((await send(body)).status,401);
+  const probe=path=>new Promise((resolve,reject)=>{
+    const req=request({host:"127.0.0.1",port:server.address().port,path,rejectUnauthorized:false},res=>{res.resume();res.on("end",()=>resolve(res.statusCode));});
+    req.on("error",reject); req.end();
+  });
+  const expire=()=>new Promise(resolve=>setTimeout(resolve,1100));
+  assert.deepEqual([await probe("/health/live"),await probe("/health/ready")],[200,200]);
+  await run("INSERT INTO schema_migrations VALUES($1,$2)",[names.length+1,"unknown"]);
+  await expire();
+  assert.deepEqual([await probe("/health/live"),await probe("/health/ready")],[200,503]);
+  await run("DELETE FROM schema_migrations WHERE version=$1",[names.length+1]);
+  await expire();
+  assert.equal(await probe("/health/ready"),200);
+  if (pgCtl) {
+    // Losing the database makes the server unready without ending it.
+    await client.end(); client=undefined;
+    pgCtl("stop","-m","fast"); pgCtl=undefined;
+    await expire();
+    assert.deepEqual([await probe("/health/live"),await probe("/health/ready")],[200,503]);
+  }
 });
 
 test("ingestion rejects an invalid privacy catalog before opening storage", async t => {

@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"github.com/supremexxx/argOS/core/internal/identity"
@@ -58,6 +59,7 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 		return nil, err
 	}
 	mux := http.NewServeMux()
+	mux.Handle("/health/", transport.NewHealthHandler(func(ctx context.Context) error { return sqlstore.CheckSchema(ctx, db) }))
 	jobStore, err := sqlstore.NewJobStore(db, engine)
 	if err != nil {
 		return nil, err

@@ -10,6 +10,9 @@ import (
 	"fmt"
 )
 
+// Latest is the schema version installed by Apply.
+const Latest = 16
+
 //go:embed sqlite/*.sql postgres/*.sql
 var scripts embed.FS
 
@@ -71,7 +74,7 @@ func Apply(ctx context.Context, db *sql.DB, engine string) error {
 	if err = tx.QueryRowContext(ctx, "SELECT MAX(version) FROM schema_migrations").Scan(&highest); err != nil {
 		return err
 	}
-	if highest != 16 {
+	if highest != Latest {
 		return errors.New("unknown migration version")
 	}
 	return tx.Commit()

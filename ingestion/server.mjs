@@ -14,12 +14,33 @@ function respond(response,status,body) {
   response.writeHead(status,{ "content-type":"application/json", "cache-control":"no-store", "x-content-type-options":"nosniff" });
   response.end(JSON.stringify(body ?? {error:status===401 ? "unauthorized" : "request_failed"}));
 }
+// Unauthenticated callers share one storage check per second.
+function readinessProbe(storage) {
+  let checked=0, pending;
+  async function check() {
+    let timer;
+    const timeout=new Promise(resolve=>{ timer=setTimeout(()=>resolve(false),2000); });
+    try { return await Promise.race([storage.ready?.() ?? false, timeout]) === true; }
+    catch { return false; }
+    finally { clearTimeout(timer); }
+  }
+  return () => {
+    if (!pending || Date.now()-checked>=1000) { checked=Date.now(); pending=check(); }
+    return pending;
+  };
+}
 export function createIngestionHandler(storage, policies = new Map()) {
   if (!storage || typeof storage.resolve !== "function" || typeof storage.commit !== "function") throw new TypeError("invalid storage");
   let active=0;
+  const isReady=readinessProbe(storage);
   return async (req,res) => {
     res.on("error",()=>{});
     if (!req.socket.encrypted) return respond(res,403);
+    if (req.url === "/health/live" || req.url === "/health/ready") {
+      if (req.method !== "GET" && req.method !== "HEAD") { res.setHeader("allow","GET, HEAD"); return respond(res,405); }
+      const ok=req.url === "/health/live" || await isReady();
+      return respond(res,ok ? 200 : 503,{status:ok ? "ok" : "unavailable"});
+    }
     if (req.url !== "/api/ingest/v1/envelopes") return respond(res,404);
     if (req.method !== "POST") { res.setHeader("allow","POST"); return respond(res,405); }
     const authorization=onlyHeader(req,"authorization");
