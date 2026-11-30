@@ -38,7 +38,7 @@ The ingestion server applies the redact-everything default unless `ARGOS_PRIVACY
 
 `catalogPaths` in `privacy.mjs` lists the accepted field paths. Free-form messages and raw stack text cannot be listed. The server reads the file once at startup and refuses to start on an unreadable file, a malformed entry or an unknown path. Restart it after a change. Replicas serving one project need the same file.
 
-Error grouping compares filtered values. Errors that differ only in unlisted type, frame or cause values share an incident, so list the values that must separate incidents, within the limit of 100 per path. Without a catalog, errors whose frames and causes have the same shape share one incident.
+Error grouping compares filtered values. Errors that differ only in unlisted type, frame or cause values share an incident, so list the values that must separate incidents, within the limit of 100 per path. Without a catalog, errors whose frames and causes have the same shape share one incident. A crash report with no listed function or file in its first thread gets an incident of its own.
 
 A catalog change applies to events received afterwards. Stored events and their grouping are unchanged. The deduplication digest covers filtered content, so a retry that crosses a change to one of its values returns `id_conflict` and the stored original is kept.
 
