@@ -1,6 +1,6 @@
 # Internal Core contracts
 
-FND-006 defines the interfaces owned by the domains. The transport validates and bounds incoming bytes using FND-004. A trusted resolver and authorizer establish project scope. The ingestion service invokes privacy filtering before a local unit of work. A future HTTP adapter maps the resulting per-event outcomes to the FND-005 wire response. The worker bootstrap accepts an explicitly registered handler; the application entry point remains for LOT-02.
+FND-006 defines the interfaces owned by the domains, which the executables described below now implement in part. The transport validates and bounds incoming bytes using FND-004. A trusted resolver and authorizer establish project scope. The ingestion service invokes privacy filtering before a local unit of work. The native HTTP adapter, written in Node, maps per-event outcomes to the FND-005 wire response with its own storage path. The worker bootstrap accepts an explicitly registered handler.
 
 | Owner in `internal/` | Contract and invariant |
 |---|---|

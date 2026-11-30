@@ -6,9 +6,21 @@ argOS is an independent, planned open-source, self-hosted application observabil
 
 ## Project status
 
-Technical foundations are in progress. The repository contains a versioned telemetry-envelope contract and its checks; no runtime, SDK or production-ready distribution exists yet.
+Pre-release, under active development. There is no supported version, SDK, dashboard or packaged distribution, and no security audit. Do not use it in production.
 
-The [Core contracts](core/README.md) include Go interfaces and an executable ingestion and repository reference for SQLite and PostgreSQL.
+What runs from source today, on SQLite and PostgreSQL:
+
+| Component | Current scope |
+|---|---|
+| Ingestion server (Node) | Authenticated native JSON/GZIP envelopes over HTTPS, per-project privacy catalog, per-event acknowledgment after a durable commit |
+| `argos-token` (Go) | First initialization, projects, environments, collection keys, management tokens, passwords and MFA |
+| `argos-worker` (Go) | Logs, spans, exact grouping of errors and crashes |
+| `argos-management` (Go) | TLS API for events, incidents, triage, similar errors, job actions, browser sessions and audited single-event export |
+| `argos-retention` (Go) | Purge of expired raw events, finished jobs and deduplication receipts |
+
+Not available yet, among others: SDKs, dashboard, alerting, symbolication, metrics, sessions, flows, OTLP and deployment packages. Event families without a processor are accepted and stay queued.
+
+All labels are redacted unless a project supplies a [privacy catalog](protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration), and grouping depends on it. Commands and their limits are described in the [Core documentation](core/README.md).
 
 ## Development checks
 
