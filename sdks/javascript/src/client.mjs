@@ -1,6 +1,5 @@
 // Runtime: consent, capture, pre-persistence filtering and delivery. Platform
 // adapters supply storage and transport. Capture never throws into the host.
-import { randomUUID } from "node:crypto";
 import { deliveryDefaults, planDelivery } from "../../../protocol/contracts/v1/acknowledgment.mjs";
 import { createPrivacyPolicy, filterForPersistence } from "../../../protocol/contracts/v1/privacy.mjs";
 import { errorEvent, SDK } from "./events.mjs";
@@ -34,7 +33,7 @@ export function createClient({
     if (!allowed || stopped) return null;
     try {
       const time = now();
-      const clean = filterForPersistence(errorEvent(error, { handled, application, root, id: randomUUID(), time }), policy);
+      const clean = filterForPersistence(errorEvent(error, { handled, application, root, id: crypto.randomUUID(), time }), policy);
       return clean && queue.push(clean, time) ? clean.event_id : null;
     } catch { return null; }
   }
@@ -47,10 +46,10 @@ export function createClient({
       let bytes = 0;
       entries = entries.slice(0, BATCH_EVENTS).filter(entry => (bytes += entry.bytes) <= BATCH_BYTES);
       if (!entries.length) { if (batches.length) continue; break; }
-      const envelope = { schema_version: "1.0", envelope_id: randomUUID(), events: entries.map(entry => entry.event) };
+      const envelope = { schema_version: "1.0", envelope_id: crypto.randomUUID(), events: entries.map(entry => entry.event) };
       const attempt = Math.max(...entries.map(entry => entry.attempt));
       let response;
-      try { response = await send(Buffer.from(JSON.stringify(envelope))); }
+      try { response = await send(new TextEncoder().encode(JSON.stringify(envelope))); }
       catch { response = undefined; }
       // Consent may have been withdrawn while the request was in flight.
       if (!allowed) break;

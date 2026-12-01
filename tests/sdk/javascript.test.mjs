@@ -13,14 +13,15 @@ import { createNodeClient, fileStorage, httpsTransport } from "../../sdks/javasc
 
 const application = { id: "example.test", release: "1.0", build: "1", platform: "node", environment: "test" };
 const secret = "SYNTHETIC_PRIVATE_CANARY";
+const decode = bytes => JSON.parse(new TextDecoder().decode(bytes));
 const reply = (status, body = {}, retryAfter) => ({ status, body: Buffer.from(JSON.stringify(body)), retryAfter });
 
 // Answers each envelope with one row per event.
 function server(rowStatus = "accepted") {
   const envelopes = [];
   const send = async bytes => {
-    assert.deepEqual(await inspectWireBatch(bytes), { envelopeErrors: [], eventErrors: JSON.parse(bytes).events.map(() => []) });
-    const envelope = JSON.parse(bytes);
+    assert.deepEqual(await inspectWireBatch(bytes), { envelopeErrors: [], eventErrors: decode(bytes).events.map(() => []) });
+    const envelope = decode(bytes);
     envelopes.push(envelope);
     return reply(200, { envelope_id: envelope.envelope_id, results: envelope.events.map(event => ({ event_id: event.event_id, status: rowStatus, ...(rowStatus === "accepted" ? { durable: true } : { code: "invalid_event" }) })) });
   };
@@ -89,7 +90,7 @@ test("capture accepts any thrown value and survives failing storage", () => {
 test("temporary failures keep the same event and back off", async () => {
   const sent = [];
   let outcome = () => { throw new Error("offline"); };
-  const { client, clock } = setup({ send: async bytes => { sent.push(JSON.parse(bytes)); return outcome(); } });
+  const { client, clock } = setup({ send: async bytes => { sent.push(decode(bytes)); return outcome(); } });
   const id = client.captureException(new Error("x"));
   assert.equal((await client.flush()).pending, 1);
   await client.flush();
@@ -128,7 +129,7 @@ test("oversize and malformed envelopes are split to isolate events", async () =>
     const sizes = [];
     const target = server();
     const { client } = setup({ send: async bytes => {
-      const { events } = JSON.parse(bytes);
+      const { events } = decode(bytes);
       sizes.push(events.length);
       return events.length > 1 ? reply(code) : target.send(bytes);
     } });
