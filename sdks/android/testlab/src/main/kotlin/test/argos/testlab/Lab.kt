@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Process
 import android.util.Base64
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import test.argos.sdk.ArgosApplication
@@ -14,6 +17,8 @@ import test.argos.sdk.ArgosDestination
 import test.argos.sdk.ArgosSeverity
 
 private const val PRIVATE_TEXT = "synthetic private message"
+private const val PRIVATE_TOKEN = "synthetic-private-token"
+private const val PRIVATE_ACCOUNT = "synthetic-private-account"
 private const val SEGMENTATION_FAULT = 11
 
 /** A synthetic error of the Test Lab. */
@@ -53,6 +58,7 @@ class Lab(context: Context, private val settings: Bundle) {
                     "payload.screen" to listOf("Checkout"),
                     "breadcrumbs[].name" to listOf("Checkout", "checkout.open"),
                     "attributes.phase" to listOf("checkout"),
+                    "payload.route" to listOf("/items/{item}"),
                 ),
                 consent = settings.getString("ARGOS_CONSENT") != "false",
                 destination = destination,
@@ -65,6 +71,8 @@ class Lab(context: Context, private val settings: Bundle) {
                 captureSystemDiagnostics = settings.getString("ARGOS_DIAGNOSTICS") == "true",
                 detectHangs = settings.getString("ARGOS_HANGS") == "true",
                 hangThresholdMilliseconds = settings.getString("ARGOS_HANG_THRESHOLD")?.toLong() ?: 5000,
+                captureNetwork = settings.getString("ARGOS_NETWORK") == "true",
+                capturePerformance = settings.getString("ARGOS_PERFORMANCE") == "true",
             ),
         )
         client.start()
@@ -86,6 +94,21 @@ class Lab(context: Context, private val settings: Bundle) {
     /** Ends the process as a fault in native code would. */
     fun crashNatively() {
         Process.sendSignal(Process.myPid(), SEGMENTATION_FAULT)
+    }
+
+    /** Asks for an address and records the request. */
+    fun get(address: String) {
+        val request = client.startRequest("GET", address)
+        try {
+            val connection = URL(address).openConnection() as HttpURLConnection
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
+            val status = connection.responseCode
+            val body = if (status < 400) connection.inputStream else connection.errorStream
+            request.succeed(status, responseBytes = body?.use { it.readBytes().size.toLong() })
+        } catch (error: IOException) {
+            request.fail(error)
+        }
     }
 
     fun log() {
@@ -131,6 +154,14 @@ class Lab(context: Context, private val settings: Bundle) {
             }
             // The main thread was blocked before this ran.
             "block" -> send()
+            // An answered request, a missing page and a server that is not there.
+            "network" -> {
+                val target = settings.getString("ARGOS_TARGET")!!
+                get("$target/items/42?token=$PRIVATE_TOKEN")
+                get("$target/accounts/$PRIVATE_ACCOUNT")
+                get("http://127.0.0.1:9/items/$PRIVATE_ACCOUNT")
+                send()
+            }
             "context" -> {
                 client.setAttribute(ArgosAttribute.PHASE, "checkout")
                 client.captureScreen("Checkout")

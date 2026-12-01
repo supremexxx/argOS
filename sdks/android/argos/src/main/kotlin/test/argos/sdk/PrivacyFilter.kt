@@ -2,8 +2,8 @@ package test.argos.sdk
 
 // Port of `protocol/contracts/v1/privacy.mjs`, checked against the shared
 // vectors. Only the paths described here may reach storage. The error, crash,
-// log, session, lifecycle and navigation families are implemented; every other
-// family is refused.
+// log, session, lifecycle, navigation, network and performance families are
+// implemented; every other family is refused.
 
 /**
  * The labels allowed through the filter, listed by field path as in the protocol
@@ -19,6 +19,9 @@ internal class PrivacyCatalog(values: Map<String, List<String>> = emptyMap()) {
         }
         labels.toHashSet()
     }
+
+    /** The listed labels of a path. */
+    fun values(path: String): Collection<String> = allowed[path].orEmpty()
 
     /** Matches the whole value, code unit for code unit. */
     fun allows(path: String, value: String): Boolean = allowed[path]?.contains(value) == true
@@ -47,6 +50,12 @@ internal object PrivacyFilter {
         /** Free text that is always replaced. */
         object Hidden : Rule()
         object Address : Rule()
+
+        /** A known method, or `OTHER`. */
+        object Method : Rule()
+
+        /** A listed route, without query or fragment. */
+        object Route : Rule()
         class Items(val element: Rule) : Rule()
         class Fields(val fields: List<Pair<String, Rule>>) : Rule()
     }
@@ -71,6 +80,18 @@ internal object PrivacyFilter {
         "session" to Rule.Fields(listOf("state" to Rule.Checked, "end_reason" to Rule.Label)),
         "lifecycle" to Rule.Fields(listOf("transition" to Rule.Checked)),
         "navigation" to Rule.Fields(listOf("screen" to Rule.Label)),
+        "network" to Rule.Fields(
+            listOf(
+                "method" to Rule.Method, "route" to Rule.Route, "duration_ms" to Rule.Checked, "status_code" to Rule.Checked,
+                "failure_category" to Rule.Label, "request_bytes" to Rule.Checked, "response_bytes" to Rule.Checked,
+            ),
+        ),
+        "performance" to Rule.Fields(
+            listOf(
+                "metric" to Rule.Label, "value" to Rule.Checked, "unit" to Rule.Label, "method" to Rule.Label,
+                "period_ms" to Rule.Checked, "coverage" to Rule.Checked,
+            ),
+        ),
         "crash" to Rule.Fields(
             listOf(
                 "category" to Rule.Label, "source" to Rule.Label, "confidence" to Rule.Checked,
@@ -89,6 +110,7 @@ internal object PrivacyFilter {
         "sdk" to Rule.Fields(listOf("name" to Rule.Label, "version" to Rule.Label)),
     )
     private val attributeKeys = listOf("phase", "source", "reason")
+    private val methods = setOf("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT")
 
     private object Refusal : RuntimeException() {
         private fun readResolve(): Any = Refusal
@@ -123,6 +145,15 @@ internal object PrivacyFilter {
                     input is Number && !input.toDouble().isNaN() && !input.toDouble().isInfinite() -> input
                     input is String && input.length <= NODE_LIMIT -> input
                     else -> throw Refusal
+                }
+                Rule.Method -> {
+                    val text = input as? String ?: throw Refusal
+                    if (text in methods) text else "OTHER"
+                }
+                Rule.Route -> {
+                    val text = input as? String ?: throw Refusal
+                    val route = text.takeWhile { it != '?' && it != '#' }
+                    if (Routes.isRoute(route) && catalog.allows(path, route)) route else Routes.UNMATCHED
                 }
                 Rule.Label, Rule.Hidden, Rule.Address -> {
                     val text = input as? String ?: throw Refusal

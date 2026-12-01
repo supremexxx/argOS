@@ -38,6 +38,7 @@ internal class Parts(
     val watchdog: ((ArgosClient, Long) -> () -> Unit)? = null,
     /** Runs work that may be long away from the caller. */
     val background: (Runnable) -> Unit = { Thread(it, "argos-diagnostics").apply { isDaemon = true }.start() },
+    val performance: PerformanceSource? = null,
 )
 
 /**
@@ -70,10 +71,20 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     private val diagnostics = parts.diagnostics.takeIf { configuration.captureSystemDiagnostics }
     private val watchdog = parts.watchdog.takeIf { configuration.detectHangs }
     private val hangThreshold = configuration.hangThresholdMilliseconds
+
+    /** Null when requests are not recorded. */
+    private val networkLimit = configuration.networkEventsPerMinute.takeIf { configuration.captureNetwork }
+    private val routes = catalog.values("payload.route")
+
+    /** The server's own origin, whose delivery requests are never recorded. */
+    private val ownOrigin = configuration.destination?.let { RequestTarget.parse(it.endpoint)?.origin }
     private val background = parts.background
 
-    /** Sessions follow the application, and so does the detection of hangs. */
-    private val followsLifecycle = tracksLifecycle || watchdog != null
+    /** Null when performance is not measured. */
+    private val performance = parts.performance.takeIf { configuration.capturePerformance }
+
+    /** Sessions follow the application, and so do measures and the detection of hangs. */
+    private val followsLifecycle = tracksLifecycle || watchdog != null || performance != null
 
     // `lock` guards every property below it.
     private val lock = ReentrantLock()
@@ -104,6 +115,17 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     private var stopObserving: (() -> Unit)? = null
     private var stopWatching: (() -> Unit)? = null
     private var rememberedSession: String? = null
+
+    /** The minute in which requests are being counted. */
+    private var networkWindow = 0L
+    private var networkCount = 0
+
+    /** Requests over the limit, not yet counted in the queue. */
+    private var networkDropped = 0
+
+    /** The period in the foreground being measured. */
+    private var period: PerformancePeriod? = null
+    private var stopFollowing: (() -> Unit)? = null
 
     /**
      * Where the application is, followed even without consent as it is not
@@ -145,6 +167,9 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             beginSessions()
         }
         if (capturesUncaught) UncaughtExceptions.observe(this)
+        // Before the lifecycle, so that it knows the activity that starts.
+        val detach = performance?.attach()
+        lock.withLock { if (phase == Phase.STARTED) stopFollowing = detach else detach?.invoke() }
         if (followsLifecycle) {
             val stop = lifecycle?.invoke(this)
             lock.withLock { if (phase == Phase.STARTED) stopObserving = stop else stop?.invoke() }
@@ -161,12 +186,16 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         UncaughtExceptions.forget(this)
         lock.withLock {
             if (phase == Phase.STOPPED) return
+            saveNetworkLosses()
+            endPeriod()
             drive(SessionInput.SHUTDOWN)
             phase = Phase.STOPPED
             stopObserving?.invoke()
             stopObserving = null
             stopWatching?.invoke()
             stopWatching = null
+            stopFollowing?.invoke()
+            stopFollowing = null
             transport?.invalidate()
             // Deliveries already asked for still run, and stop at once.
             executor?.shutdown()
@@ -196,6 +225,8 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             sessions = null
             breadcrumbs.clear()
             attributes.clear()
+            networkDropped = 0
+            discardPeriod()
             remember(null)
             purgeRequired = true
             purge()
@@ -258,12 +289,14 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         lock.withLock {
             inForeground = true
             enterForeground()
+            beginPeriod()
         }
     }
 
     public fun applicationEnteredBackground() {
         lock.withLock {
             inForeground = false
+            endPeriod()
             if (!tracksLifecycle || sessions?.foreground != true) return
             leaveBreadcrumb(LIFECYCLE_BREADCRUMBS[1])
             drive(SessionInput.BACKGROUND)
@@ -304,6 +337,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         }
         drive(SessionInput.LAUNCH)
         enterForeground()
+        beginPeriod()
         if (found.isNotEmpty()) report(found, consentEpoch)
     }
 
@@ -422,7 +456,9 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     }
 
     public fun status(): ArgosStatus = lock.withLock {
-        ArgosStatus(currentState(), consent, queue.pending, queue.losses, storageFailures, suspended)
+        val losses = LinkedHashMap(queue.losses)
+        if (networkDropped > 0) losses[NETWORK_LOSS] = (losses[NETWORK_LOSS] ?: 0) + networkDropped
+        ArgosStatus(currentState(), consent, queue.pending, losses, storageFailures, suspended)
     }
 
     // Capture
@@ -450,6 +486,143 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     public fun captureError(error: Throwable, handled: Boolean = true): UUID? = capture(null) { event ->
         event["payload"] = ErrorReport.payload(error, handled)
         if (handled) "error.handled" else "error.exception"
+    }
+
+    // Performance
+
+    /**
+     * Starts to measure when the application is in the foreground and collection
+     * is on. The lock is held.
+     */
+    private fun beginPeriod() {
+        val source = performance ?: return
+        if (period != null || !inForeground || !collecting) return
+        try {
+            val created = PerformancePeriod(source.uptimeMilliseconds, source.processorMilliseconds)
+            source.memory?.let { created.add(PerformanceSample.Memory(it)) }
+            period = created
+            source.start { sample ->
+                if (sample is PerformanceSample.FirstFrame) {
+                    captureStartup(sample.millisecondsSinceProcessStart)
+                } else {
+                    created.add(sample)
+                }
+            }
+        } catch (_: Exception) {
+            storageFailures++
+        }
+    }
+
+    /** Reports the period that ends now. The lock is held. */
+    private fun endPeriod() {
+        val source = performance ?: return
+        val ended = period ?: return
+        period = null
+        try {
+            source.stop()
+            if (!collecting || !ready()) return
+            source.memory?.let { ended.add(PerformanceSample.Memory(it)) }
+            val time = now()
+            val around = surroundings()
+            val events = ended.measures(source.uptimeMilliseconds, source.processorMilliseconds, source).mapNotNull { measure ->
+                build(around, time, time) { fill(it, measure) }?.second
+            }
+            if (events.isNotEmpty()) attempt { queue.commit(events, SessionUpdate.Keep) }
+        } catch (_: Exception) {
+            storageFailures++
+        }
+    }
+
+    /** The lock is held. */
+    private fun discardPeriod() {
+        if (period == null) return
+        period = null
+        performance?.stop()
+    }
+
+    private fun captureStartup(milliseconds: Long) {
+        capture(null) { fill(it, Measure.startup(milliseconds)) }
+    }
+
+    private fun fill(event: MutableMap<String, Any?>, measure: Measure): String {
+        event["payload"] = measure.payload()
+        return measure.type
+    }
+
+    // Network
+
+    /**
+     * Times a request. End it with `succeed` or `fail` once the answer arrived.
+     * Only the template listed under `payload.route` that matches the path is
+     * recorded, never the address.
+     */
+    public fun startRequest(method: String, url: String): ArgosRequest {
+        val (collected, epoch) = lock.withLock { collecting to consentEpoch }
+        return ArgosRequest(this, method.uppercase(Locale.US), if (collected) route(url) else null, epoch)
+    }
+
+    /**
+     * Records a request that was timed elsewhere, with its answer's status or why
+     * it failed, and returns its event ID, or null when nothing was queued.
+     */
+    @JvmOverloads
+    public fun captureRequest(
+        method: String,
+        url: String,
+        durationMilliseconds: Double,
+        status: Int? = null,
+        failure: ArgosNetworkFailure? = null,
+        requestBytes: Long? = null,
+        responseBytes: Long? = null,
+    ): UUID? {
+        val route = route(url) ?: return null
+        return record(
+            NetworkCall(method.uppercase(Locale.US), route, durationMilliseconds, status, failure, requestBytes, responseBytes),
+        )
+    }
+
+    /**
+     * The route to record a request under, or null when it must not be: capture
+     * is off, it is not a web request, or it delivers events of this client.
+     */
+    private fun route(url: String): String? {
+        if (networkLimit == null) return null
+        val target = RequestTarget.parse(url) ?: return null
+        if (target.origin == ownOrigin && target.path == Destination.PATH) return null
+        return Routes.match(routes, target.path)
+    }
+
+    /** With an epoch, records only while the consent it names lasts. */
+    internal fun record(call: NetworkCall, epoch: Int? = null): UUID? {
+        val admitted = call.isComplete &&
+            lock.withLock { collecting && (epoch == null || epoch == consentEpoch) && admitRequest() }
+        if (!admitted) return null
+        return capture(null) { event ->
+            event["payload"] = call.payload()
+            call.type
+        }
+    }
+
+    /** Counts one more request in this minute. The lock is held. */
+    private fun admitRequest(): Boolean {
+        val time = now()
+        if (time < networkWindow || time - networkWindow >= 60_000) {
+            saveNetworkLosses()
+            networkWindow = time
+            networkCount = 0
+        }
+        if (networkCount >= (networkLimit ?: 0)) {
+            networkDropped++
+            return false
+        }
+        networkCount++
+        return true
+    }
+
+    /** The lock is held. */
+    private fun saveNetworkLosses() {
+        if (networkDropped == 0 || !collecting || !ready()) return
+        if (attempt { queue.apply(listOf(QueueChange.Lose(NETWORK_LOSS, networkDropped))) } != null) networkDropped = 0
     }
 
     /** Saves an exception that is about to end the process. A later run sends it. */
@@ -523,7 +696,8 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         around.device?.let { event["device"] = it }
         val clean = PrivacyFilter.filter(event, catalog) ?: return null
         // Retention counts from the time of queuing, not of the event.
-        return id to PendingEvent(id.toString(), Json.encode(clean), queuedAt)
+        val importance = Importance.of(event["event_type"] as String)
+        return id to PendingEvent(id.toString(), Json.encode(clean), queuedAt, importance = importance)
     }
 
     private fun <T> locked(patience: Long?, body: () -> T): T? {
@@ -600,6 +774,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
      * wait for the result on the main thread.
      */
     public fun flush(): Future<ArgosStatus> = lock.withLock {
+        saveNetworkLosses()
         queued?.let { return it }
         val thread = executor
         if (!collecting || transport == null || thread == null) {
@@ -737,6 +912,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         private const val REPORTED_NOTE = "diagnostics_through"
         private val HANG_THRESHOLDS = 250L..600_000L
         private const val HANG_PATIENCE = 1000L
+        private const val NETWORK_LOSS = "rate_limited"
         private const val YEAR_MILLISECONDS = 366L * 24 * 3600 * 1000
 
         /** Validates the application and catalog, adding the build constants. */
@@ -759,6 +935,14 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             SessionMachine.endReasons.forEach { allow("payload.end_reason", it) }
             if (configuration.trackLifecycle) LIFECYCLE_BREADCRUMBS.forEach { allow("breadcrumbs[].name", it) }
             if (configuration.deviceContext) DeviceContext.fields.forEach { allow("device", it) }
+            if (configuration.capturePerformance) {
+                Measure.metrics.forEach { allow("payload.metric", it) }
+                Measure.units.forEach { allow("payload.unit", it) }
+                Measure.methods.forEach { allow("payload.method", it) }
+            }
+            if (configuration.captureNetwork) {
+                ArgosNetworkFailure.values().forEach { allow("payload.failure_category", it.name.lowercase(Locale.US)) }
+            }
             // What the SDK itself writes in a crash report.
             if (configuration.captureSystemDiagnostics || configuration.detectHangs) {
                 listOf("native", "anr", "hang", "termination").forEach { allow("payload.category", it) }
@@ -774,6 +958,9 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             if (configuration.hangThresholdMilliseconds !in HANG_THRESHOLDS) {
                 throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_HANG_THRESHOLD)
             }
+            if (configuration.networkEventsPerMinute !in 1..6000) {
+                throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_NETWORK_LIMIT)
+            }
             return catalog
         }
 
@@ -787,6 +974,8 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                     observer::stop
                 }
             }
+            val performance = (context.applicationContext as? Application)
+                ?.takeIf { configuration.capturePerformance }?.let(::AndroidPerformance)
             val diagnostics = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 ExitDiagnostics(context.applicationContext)
             } else {
@@ -794,7 +983,10 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             }
             val watchdog = { client: ArgosClient, threshold: Long -> watchMainThread(client, threshold) }
             val destination = configuration.destination?.let(::Destination)
-                ?: return Parts(MemoryEventQueue(), lifecycle = lifecycle, diagnostics = diagnostics, watchdog = watchdog)
+                ?: return Parts(
+                    MemoryEventQueue(), lifecycle = lifecycle, diagnostics = diagnostics, watchdog = watchdog,
+                    performance = performance,
+                )
             // Files that Android does not restore onto another device.
             val root = context.applicationContext.noBackupFilesDir
             val directory = QueueDirectory.claim(QueueDirectory.standard(root, destination.origin, configuration.application))
@@ -806,6 +998,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                 lifecycle = lifecycle,
                 diagnostics = diagnostics,
                 watchdog = watchdog,
+                performance = performance,
             )
         }
 

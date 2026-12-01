@@ -6,6 +6,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { planDelivery } from "./acknowledgment.mjs";
 import { createPrivacyPolicy, filterForPersistence } from "./privacy.mjs";
+import { matchRoute } from "./routes.mjs";
 import { emptySessionState, sessionStep } from "./sessions.mjs";
 
 export const vectorsDirectory = new URL("../../fixtures/v1/sdk/", import.meta.url);
@@ -226,6 +227,66 @@ function privacyCases() {
   refuse("too many crash frames", crash("native", { threads: [{ id: "main", frames: Array.from({ length: 257 }, () => ({ module: "a" })) }] }), crashes);
   refuse("empty listed crash source", crash("native", { source: "" }), { family: "crash", catalog: { ...crashCatalog, "payload.source": [""] } });
 
+  const networkCatalog = { ...catalog, "payload.route": ["/items", "/items/{item}"], "payload.failure_category": ["timeout"] };
+  const network = { family: "network", catalog: networkCatalog };
+  const request = changes => ({
+    ...error, event_type: "network.request", severity: "info",
+    payload: { method: "GET", route: "/items/{item}", status_code: 200, duration_ms: 12.5, ...changes }
+  });
+  const failure = changes => ({
+    ...error, event_type: "network.failure", severity: "warning",
+    payload: { method: "POST", route: "/items", failure_category: "timeout", duration_ms: 0, ...changes }
+  });
+  keep("request", request({ request_bytes: 0, response_bytes: 512 }), network);
+  keep("failed request", failure({}), network);
+  keep("failed request with a status", failure({ status_code: 200 }), network);
+  keep("request without content", request({
+    body: canary, request_body: canary, response_body: canary, headers: { authorization: canary },
+    request_headers: [canary], response_headers: [canary], cookies: canary, url: canary, host: canary
+  }), network);
+  for (const [name, route] of [
+    ["unlisted", "/accounts/" + canary], ["with a private segment", "/items/" + canary], ["on another host", "//" + canary + "/items"],
+    ["as an address", "https://" + canary + "/items"], ["with a space", "/items " + canary], ["with a no-break space", "/items\u00a0"],
+    ["relative", "items"], ["empty", ""]
+  ]) keep("route " + name + " is redacted", request({ route }), network);
+  keep("query and fragment are removed before the route is matched", request({ route: "/items?token=" + canary + "#" + canary }), network);
+  keep("an unusual method becomes OTHER", request({ method: canary }), network);
+  keep("methods are matched as written", request({ method: "get" }), network);
+  keep("an unlisted failure category is redacted", failure({ failure_category: canary }), network);
+  refuse("unknown network type", { ...request({}), event_type: "network.other" }, network);
+  refuse("request without a status", request({ status_code: undefined }), network);
+  refuse("failure without a category", failure({ failure_category: undefined }), network);
+  for (const key of ["method", "route", "duration_ms"]) refuse("request without " + key, request({ [key]: undefined }), network);
+  for (const status of [99, 600, 200.5, "200", -1]) refuse("status " + JSON.stringify(status), request({ status_code: status }), network);
+  refuse("negative duration", request({ duration_ms: -1 }), network);
+  refuse("duration as text", request({ duration_ms: canary }), network);
+  refuse("negative request size", request({ request_bytes: -1 }), network);
+  refuse("fractional response size", request({ response_bytes: 0.5 }), network);
+  refuse("route as a number", request({ route: 1 }), network);
+  refuse("method as a number", request({ method: 1 }), network);
+
+  const performanceCatalog = { ...catalog, "payload.metric": ["startup.cold"], "payload.unit": ["ms"], "payload.method": ["process_to_first_frame"] };
+  const performance = { family: "performance", catalog: performanceCatalog };
+  const measure = (type, changes = {}) => ({
+    ...error, event_type: "performance." + type, severity: "info",
+    payload: { metric: "startup.cold", value: 812.5, unit: "ms", method: "process_to_first_frame", period_ms: 812.5, coverage: 1, ...changes }
+  });
+  for (const type of ["startup", "render", "memory", "cpu"]) keep("measure " + type, measure(type), performance);
+  keep("zero and negative values", measure("memory", { value: -1, period_ms: 0, coverage: 0 }), performance);
+  keep("unlisted measure labels and extra data", measure("cpu", { metric: canary, unit: canary, method: canary, samples: [canary], thread: canary }), performance);
+  refuse("unknown performance type", measure("disk"), performance);
+  for (const key of ["metric", "value", "unit", "method", "period_ms", "coverage"]) {
+    refuse("measure without " + key, measure("cpu", { [key]: undefined }), performance);
+  }
+  refuse("value as text", measure("cpu", { value: canary }), performance);
+  refuse("negative period", measure("cpu", { period_ms: -1 }), performance);
+  refuse("coverage above one", measure("cpu", { coverage: 1.01 }), performance);
+  refuse("negative coverage", measure("cpu", { coverage: -0.01 }), performance);
+  refuse("empty listed metric", measure("cpu", { metric: "" }), { family: "performance", catalog: { ...performanceCatalog, "payload.metric": [""] } });
+  for (const key of ["unit", "method"]) {
+    refuse("empty listed " + key, measure("cpu", { [key]: "" }), { family: "performance", catalog: { ...performanceCatalog, ["payload." + key]: [""] } });
+  }
+
   return cases;
 }
 
@@ -432,7 +493,57 @@ export function deliveryVectors() {
   }) };
 }
 
-export const vectorFiles = Object.freeze({ "privacy.json": privacyVectors, "delivery.json": deliveryVectors, "sessions.json": sessionVectors });
+// `route` is the template a request to `path` is recorded under.
+function routeCases() {
+  const cases = [];
+  const add = (name, templates, path, route = "/[redacted]") => cases.push({ name, templates, path, route });
+  const shop = ["/", "/items", "/items/{item}", "/items/new", "/items/{item}/parts/{part}", "/{section}/new", "/search/"];
+  add("a fixed path", shop, "/items", "/items");
+  add("a parameter", shop, "/items/42", "/items/{item}");
+  add("two parameters", shop, "/items/42/parts/a-b.c", "/items/{item}/parts/{part}");
+  add("fixed text wins over a parameter", shop, "/items/new", "/items/new");
+  add("the first difference decides", ["/{a}/x", "/y/{b}"], "/y/x", "/y/{b}");
+  add("a leading parameter", shop, "/orders/new", "/{section}/new");
+  add("the root", shop, "/", "/");
+  add("an empty path is the root", shop, "", "/");
+  add("only a query", shop, "?token=" + canary, "/");
+  add("the query is ignored", shop, "/items/42?token=" + canary, "/items/{item}");
+  add("the fragment is ignored", shop, "/items#" + canary, "/items");
+  add("a query holding slashes", shop, "/items?next=/a/b", "/items");
+  add("a trailing slash counts", shop, "/items/", "/[redacted]");
+  add("a declared trailing slash", shop, "/search/", "/search/");
+  add("a missing trailing slash", shop, "/search", "/[redacted]");
+  add("a parameter is never empty", shop, "/items//parts/1");
+  add("another number of segments", shop, "/items/42/parts");
+  add("an undeclared path", shop, "/accounts/" + canary);
+  add("case counts", shop, "/Items");
+  add("encoded text stays encoded", ["/a%20b", "/{x}"], "/a%20b", "/a%20b");
+  add("an encoded slash does not split", ["/{x}"], "/a%2Fb", "/{x}");
+  add("another encoding is another text", ["/a%2fb"], "/a%2Fb");
+  add("composed accents", ["/café"], "/café", "/café");
+  add("decomposed accents are other text", ["/café"], "/cafe\u0301");
+  add("the order of the list does not matter", ["/items/{b}", "/items/{a}"], "/items/1", "/items/{a}");
+  add("braces within a segment are text", ["/v{n}"], "/v2");
+  add("empty braces are text", ["/{}"], "/anything");
+  add("a path written like a template", shop, "/items/{item}", "/items/{item}");
+  add("no templates", [], "/items");
+  add("a template with a query is ignored", ["/items?x=1"], "/items");
+  add("a template without a leading slash is ignored", ["items"], "/items");
+  add("a template naming a host is ignored", ["//host/items"], "//host/items");
+  add("a template with a space is ignored", ["/a b"], "/a b");
+  return cases;
+}
+
+export function routeVectors() {
+  return { cases: routeCases().map(({ route, ...vector }) => {
+    assert.equal(matchRoute(vector.templates, vector.path), route, "route expectation: " + vector.name);
+    return { ...vector, route };
+  }) };
+}
+
+export const vectorFiles = Object.freeze({
+  "privacy.json": privacyVectors, "delivery.json": deliveryVectors, "sessions.json": sessionVectors, "routes.json": routeVectors
+});
 
 // One case per line keeps reviews readable.
 export const serialize = ({ cases }) => "{\"cases\":[\n" + cases.map(vector => JSON.stringify(vector)).join(",\n") + "\n]}\n";

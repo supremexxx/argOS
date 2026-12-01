@@ -1,7 +1,7 @@
 // Port of `protocol/contracts/v1/privacy.mjs`, checked against the shared
 // vectors. Only the paths described here may reach storage. The error, crash,
-// log, session, lifecycle and navigation families are implemented; every other
-// family is refused.
+// log, session, lifecycle, navigation, network and performance families are
+// implemented; every other family is refused.
 
 enum PrivacyFilter {
     static let marker = "[redacted]"
@@ -16,6 +16,10 @@ enum PrivacyFilter {
         /// Free text that is always replaced.
         case hidden
         case address
+        /// A known method, or `OTHER`.
+        case method
+        /// A listed route, without query or fragment.
+        case route
         case list(Rule)
         case object([(String, Rule)])
     }
@@ -34,13 +38,24 @@ enum PrivacyFilter {
         ("modules", .list(.object([("name", .label), ("build_id", .label)])))
     ])
     private static let buildIDPath = "payload.modules[].build_id"
+    private static let methods = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT"]
+    private static let network = Rule.object([
+        ("method", .method), ("route", .route), ("duration_ms", .checked), ("status_code", .checked), ("failure_category", .label),
+        ("request_bytes", .checked), ("response_bytes", .checked)
+    ])
+    private static let performance = Rule.object([
+        ("metric", .label), ("value", .checked), ("unit", .label), ("method", .label), ("period_ms", .checked),
+        ("coverage", .checked)
+    ])
     private static let families: [String: Rule] = [
         "error": error,
         "crash": crash,
         "log": .object([("category", .label), ("message", .hidden)]),
         "session": .object([("state", .checked), ("end_reason", .label)]),
         "lifecycle": .object([("transition", .checked)]),
-        "navigation": .object([("screen", .label)])
+        "navigation": .object([("screen", .label)]),
+        "network": network,
+        "performance": performance
     ]
     private static let common: [(String, Rule)] = [
         ("schema_version", .checked), ("event_id", .checked), ("event_type", .checked), ("timestamp", .checked),
@@ -128,6 +143,14 @@ enum PrivacyFilter {
             case .string(let text) where text.utf16.count <= nodeLimit: return input
             default: throw Refusal()
             }
+        case .method:
+            guard let text = input.string else { throw Refusal() }
+            return methods.contains(where: text.isExactly) ? input : .string("OTHER")
+        case .route:
+            guard let text = input.string else { throw Refusal() }
+            let bytes = text.utf8.prefix { $0 != UInt8(ascii: "?") && $0 != UInt8(ascii: "#") }
+            let route = String(decoding: bytes, as: UTF8.self)
+            return .string(Routes.isRoute(route) && catalog.allows(path, route) ? route : Routes.unmatched)
         case .label, .hidden, .address:
             guard let text = input.string else { throw Refusal() }
             if case .label = rule, catalog.allows(path, text) { return input }

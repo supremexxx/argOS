@@ -17,3 +17,4 @@ The design baseline v2.0.1 proposes ADR-001 to ADR-074. The files here record de
 | [0011](0011-android-sdk.md) | Android SDK structure and error reports | accepted (owner) |
 | [0012](0012-context-and-sessions.md) | Device context, breadcrumbs and sessions | accepted (owner) |
 | [0013](0013-crashes-and-hangs.md) | Crash and hang reports | accepted (owner) |
+| [0014](0014-network-and-performance.md) | Network capture, performance measures and queue priority | accepted (owner) |

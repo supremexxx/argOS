@@ -23,6 +23,13 @@ public final class ArgosClient: @unchecked Sendable {
     private let diagnostics: (any DiagnosticSource)?
     /// Nil when the main thread is not watched.
     private let hangThreshold: TimeInterval?
+    /// Nil when requests are not recorded.
+    private let networkLimit: Int?
+    private let routes: [String]
+    /// The server's own address, whose requests are never recorded.
+    private let destination: URL?
+    /// Nil when performance is not measured.
+    private let performance: (any PerformanceSource)?
     private let now: @Sendable () -> Date
     private let makeID: @Sendable () -> UUID
     private let random: @Sendable () -> Double
@@ -49,6 +56,15 @@ public final class ArgosClient: @unchecked Sendable {
     private var observer: LifecycleObserver?
     private var watchdog: Watchdog?
     private var followsDiagnostics = false
+    /// The minute in which requests are being counted.
+    private var networkWindow: Int64 = 0
+    private var networkCount = 0
+    /// Requests over the limit, not yet counted in the queue.
+    private var networkDropped = 0
+    /// The period in the foreground being measured.
+    private var period: PerformancePeriod?
+    /// When collection last began, on the clock of the system's task metrics.
+    private var collectingSince: Date?
     /// Where the application is, followed even without consent as it is not
     /// collected then.
     private var inForeground = false
@@ -65,6 +81,7 @@ public final class ArgosClient: @unchecked Sendable {
     private static let consentNote = "consent_since"
     private static let reportedNote = "diagnostics_seen"
     private static let hangPatience: TimeInterval = 1
+    private static let networkLoss = "rate_limited"
     /// How many delivered diagnostics are remembered.
     static let reportedLimit = 128
 
@@ -87,7 +104,8 @@ public final class ArgosClient: @unchecked Sendable {
     public convenience init(configuration: ArgosConfiguration) throws {
         guard let settings = configuration.destination else {
             try self.init(configuration: configuration, queue: MemoryEventQueue(), observesLifecycle: true,
-                          diagnostics: Self.systemDiagnostics(configuration), watchesMainThread: true)
+                          diagnostics: Self.systemDiagnostics(configuration), watchesMainThread: true,
+                          performance: Self.systemPerformance(configuration))
             return
         }
         let destination = try Destination(settings)
@@ -95,7 +113,16 @@ public final class ArgosClient: @unchecked Sendable {
         try self.init(configuration: configuration, queue: SQLiteEventQueue(directory: directory.url),
                       transport: HTTPSTransport(destination: destination), directory: directory,
                       flushInterval: Double(Delivery.flushMilliseconds) / 1000, observesLifecycle: true,
-                      diagnostics: Self.systemDiagnostics(configuration), watchesMainThread: true)
+                      diagnostics: Self.systemDiagnostics(configuration), watchesMainThread: true,
+                      performance: Self.systemPerformance(configuration))
+    }
+
+    private static func systemPerformance(_ configuration: ArgosConfiguration) -> (any PerformanceSource)? {
+        #if os(iOS)
+        configuration.capturePerformance ? SystemPerformanceSource() : nil
+        #else
+        nil
+        #endif
     }
 
     private static func systemDiagnostics(_ configuration: ArgosConfiguration) -> (any DiagnosticSource)? {
@@ -111,7 +138,8 @@ public final class ArgosClient: @unchecked Sendable {
          directory: QueueDirectory? = nil, flushInterval: TimeInterval = 0, observesLifecycle: Bool = false,
          now: @escaping @Sendable () -> Date = { Date() }, makeID: @escaping @Sendable () -> UUID = { UUID() },
          random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) },
-         diagnostics: (any DiagnosticSource)? = nil, watchesMainThread: Bool = false) throws {
+         diagnostics: (any DiagnosticSource)? = nil, watchesMainThread: Bool = false,
+         performance: (any PerformanceSource)? = nil) throws {
         var vocabulary = configuration.catalog
         func allow(_ path: String, _ value: String) {
             var values = vocabulary[path] ?? []
@@ -139,7 +167,24 @@ public final class ArgosClient: @unchecked Sendable {
             // Identifiers read from the binaries by the system.
             allow("build_ids", "hex")
         }
+        if configuration.captureNetwork {
+            ArgosNetworkFailure.allCases.forEach { allow("payload.failure_category", $0.rawValue) }
+        }
+        let source = configuration.capturePerformance ? performance : nil
+        if let source {
+            Measure.metrics.forEach { allow("payload.metric", $0) }
+            Measure.units.forEach { allow("payload.unit", $0) }
+            [Measure.startupMethod, Measure.processorMethod, source.frameMethod, source.memoryMethod, source.warningMethod]
+                .forEach { allow("payload.method", $0) }
+        }
+        self.performance = source
         catalog = try PrivacyCatalog(vocabulary)
+        guard (1...6000).contains(configuration.networkEventsPerMinute) else {
+            throw ArgosConfigurationError.invalidNetworkLimit
+        }
+        networkLimit = configuration.captureNetwork ? configuration.networkEventsPerMinute : nil
+        routes = catalog.values("payload.route")
+        destination = configuration.destination.flatMap { try? Destination($0).url }
         guard configuration.sessionTimeout >= 1, configuration.sessionTimeout <= 366 * 24 * 3600 else {
             throw ArgosConfigurationError.invalidSessionTimeout
         }
@@ -169,6 +214,7 @@ public final class ArgosClient: @unchecked Sendable {
         observer?.stop()
         watchdog?.stop()
         diagnostics?.stop()
+        performance?.stop()
         ticker?.cancel()
         transport?.invalidate()
     }
@@ -194,8 +240,9 @@ public final class ArgosClient: @unchecked Sendable {
                 if phase == .started { watchdog = created } else { created.stop() }
             }
         }
-        // Sessions follow the application, and so does the detection of hangs.
-        if observesLifecycle, tracksLifecycle || hangThreshold != nil {
+        // Sessions follow the application, and so do measures and the detection
+        // of hangs.
+        if observesLifecycle, tracksLifecycle || hangThreshold != nil || performance != nil {
             // Outside the lock, as the observer reports the current state at once.
             let created = LifecycleObserver(client: self)
             lock.withLock {
@@ -210,6 +257,8 @@ public final class ArgosClient: @unchecked Sendable {
         UncaughtExceptions.forget(self)
         lock.withLock {
             guard phase != .stopped else { return }
+            saveNetworkLosses()
+            endPeriod()
             drive(.shutdown)
             phase = .stopped
             observer?.stop()
@@ -245,6 +294,9 @@ public final class ArgosClient: @unchecked Sendable {
             sessions = nil
             breadcrumbs.removeAll()
             attributes.removeAll()
+            networkDropped = 0
+            discardPeriod()
+            collectingSince = nil
             purgeRequired = true
             purge()
         }
@@ -297,12 +349,14 @@ public final class ArgosClient: @unchecked Sendable {
         lock.withLock {
             inForeground = true
             enterForeground()
+            beginPeriod()
         }
     }
 
     public func applicationEnteredBackground() {
         lock.withLock {
             inForeground = false
+            endPeriod()
             guard tracksLifecycle, sessions?.foreground == true else { return }
             leaveBreadcrumb(Self.lifecycleBreadcrumbs[1])
             drive(.background)
@@ -329,9 +383,11 @@ public final class ArgosClient: @unchecked Sendable {
     private func beginSessions() {
         guard collecting, sessions == nil, ready(), let stored = write({ try queue.session() }) else { return }
         sessions = SessionState(session: stored)
+        collectingSince = Date()
         followDiagnostics()
         drive(.launch)
         enterForeground()
+        beginPeriod()
     }
 
     // MARK: - System diagnostics and hangs
@@ -438,8 +494,10 @@ public final class ArgosClient: @unchecked Sendable {
 
     public func status() -> ArgosStatus {
         lock.withLock {
-            ArgosStatus(state: currentState, consent: consent, pending: queue.pending, losses: queue.losses,
-                        storageFailures: storageFailures, suspended: suspended)
+            var losses = queue.losses
+            if networkDropped > 0 { losses[Self.networkLoss, default: 0] += networkDropped }
+            return ArgosStatus(state: currentState, consent: consent, pending: queue.pending, losses: losses,
+                               storageFailures: storageFailures, suspended: suspended)
         }
     }
 
@@ -468,6 +526,136 @@ public final class ArgosClient: @unchecked Sendable {
         capture { event in
             event.append("payload", .object(ErrorReport.payload(of: error, handled: handled, file: file, function: function, line: line)))
             return handled ? "error.handled" : "error.exception"
+        }
+    }
+
+    // MARK: - Performance
+
+    /// Starts to measure when the application is in the foreground and collection
+    /// is on. The lock is held.
+    private func beginPeriod() {
+        guard let performance, period == nil, inForeground, collecting else { return }
+        let created = PerformancePeriod(uptime: performance.uptime, processorTime: performance.processorTime)
+        if let memory = performance.memory { created.add(.memory(memory)) }
+        period = created
+        performance.start { [weak self] sample in
+            if case .firstFrame(let seconds) = sample {
+                self?.captureStartup(seconds)
+            } else {
+                created.add(sample)
+            }
+        }
+    }
+
+    /// Reports the period that ends now. The lock is held.
+    private func endPeriod() {
+        guard let performance, let ended = period else { return }
+        period = nil
+        performance.stop()
+        guard collecting, ready() else { return }
+        if let memory = performance.memory { ended.add(.memory(memory)) }
+        let measures = ended.measures(uptime: performance.uptime, processorTime: performance.processorTime, source: performance)
+        let time = now()
+        let around = context()
+        let events = measures.compactMap { measure in
+            build(around, at: time, queuedAt: Self.milliseconds(time)) { Self.fill(&$0, with: measure) }?.event
+        }
+        if !events.isEmpty { _ = write { try queue.commit(events, session: .keep) } }
+    }
+
+    /// The lock is held.
+    private func discardPeriod() {
+        guard period != nil else { return }
+        period = nil
+        performance?.stop()
+    }
+
+    private func captureStartup(_ seconds: TimeInterval) {
+        capture { Self.fill(&$0, with: Measure.startup(seconds)) }
+    }
+
+    private static func fill(_ event: inout JSONObject, with measure: Measure) -> String {
+        event.append("payload", .object(measure.payload))
+        return measure.type
+    }
+
+    // MARK: - Network
+
+    /// Times a request. End it with `succeed` or `fail` once the answer arrived.
+    /// Only the template listed under `payload.route` that matches the path is
+    /// recorded, never the address.
+    public func startRequest(method: String = "GET", url: URL) -> ArgosRequest {
+        let began = lock.withLock { (collecting, consentEpoch) }
+        return ArgosRequest(client: self, method: Self.normalized(method), route: began.0 ? route(of: url) : nil, epoch: began.1)
+    }
+
+    /// Records a request that was timed elsewhere, with its answer's status or
+    /// why it failed, and returns its event ID, or `nil` when nothing was queued.
+    @discardableResult
+    public func captureRequest(method: String = "GET", url: URL, duration: TimeInterval, status: Int? = nil,
+                               failure: ArgosNetworkFailure? = nil, requestBytes: Int64? = nil,
+                               responseBytes: Int64? = nil) -> UUID? {
+        guard let route = route(of: url) else { return nil }
+        return record(NetworkCall(method: Self.normalized(method), route: route, milliseconds: duration * 1000, status: status,
+                                  failure: failure, requestBytes: requestBytes, responseBytes: responseBytes))
+    }
+
+    /// Records a task from the metrics `URLSession` collected for it. A task that
+    /// was redirected is recorded under its first address, and one that began
+    /// before collection did is ignored.
+    @discardableResult
+    public func capture(_ metrics: URLSessionTaskMetrics, of task: URLSessionTask) -> UUID? {
+        guard let request = task.originalRequest, let url = request.url,
+              lock.withLock({ collectingSince.map { metrics.taskInterval.start >= $0 } == true }) else { return nil }
+        let status = (task.response as? HTTPURLResponse)?.statusCode
+        let failure = task.error.map { ArgosNetworkFailure($0) }
+        return captureRequest(method: request.httpMethod ?? "GET", url: url, duration: metrics.taskInterval.duration,
+                              status: status, failure: failure, requestBytes: task.countOfBytesSent,
+                              responseBytes: task.countOfBytesReceived)
+    }
+
+    private static func normalized(_ method: String) -> String { method.uppercased() }
+
+    /// The route to record a request under, or `nil` when it must not be: capture
+    /// is off, it is not a web request, or it goes to the server of this client.
+    private func route(of url: URL) -> String? {
+        guard networkLimit != nil, let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              let scheme = parts.scheme?.lowercased(), scheme == "https" || scheme == "http", let host = parts.host else { return nil }
+        if let destination, let own = URLComponents(url: destination, resolvingAgainstBaseURL: true), scheme == "https",
+           own.host?.lowercased() == host.lowercased(), (own.port ?? 443) == (parts.port ?? 443),
+           own.percentEncodedPath == parts.percentEncodedPath { return nil }
+        return Routes.match(routes, parts.percentEncodedPath)
+    }
+
+    /// Counts one more request in this minute. The lock is held.
+    private func admitRequest() -> Bool {
+        let time = Self.milliseconds(now())
+        if time < networkWindow || time - networkWindow >= 60_000 {
+            saveNetworkLosses()
+            networkWindow = time
+            networkCount = 0
+        }
+        guard let networkLimit, networkCount < networkLimit else {
+            networkDropped += 1
+            return false
+        }
+        networkCount += 1
+        return true
+    }
+
+    /// The lock is held.
+    private func saveNetworkLosses() {
+        guard networkDropped > 0, collecting, ready() else { return }
+        if write({ try queue.apply([.lose(code: Self.networkLoss, count: networkDropped)]) }) != nil { networkDropped = 0 }
+    }
+
+    /// With an epoch, only while the consent it names lasts.
+    func record(_ call: NetworkCall, under epoch: Int? = nil) -> UUID? {
+        guard let event = call.event,
+              lock.withLock({ collecting && (epoch ?? consentEpoch) == consentEpoch && admitRequest() }) else { return nil }
+        return capture { fields in
+            fields.append("payload", .object(event.payload))
+            return event.type
         }
     }
 
@@ -533,7 +721,8 @@ public final class ArgosClient: @unchecked Sendable {
         }
         guard let clean = PrivacyFilter.filter(.object(event), catalog: catalog) else { return nil }
         // Retention counts from the time of queuing, not of the event.
-        return (id, PendingEvent(id: id.uuidString.lowercased(), body: JSONValue.object(clean).encoded(), queuedAt: queuedAt))
+        return (id, PendingEvent(id: id.uuidString.lowercased(), body: JSONValue.object(clean).encoded(), queuedAt: queuedAt,
+                                 importance: Importance(eventType: type)))
     }
 
     private func locked<T>(_ patience: TimeInterval?, _ body: () -> T) -> T? {
@@ -593,6 +782,7 @@ public final class ArgosClient: @unchecked Sendable {
     public func flush() async -> ArgosStatus {
         // A delivery already running may have read the queue before the latest
         // capture, so another one follows it.
+        lock.withLock { saveNetworkLosses() }
         if let earlier = lock.withLock({ delivery }) { await earlier.value }
         await lock.withLock { joinDelivery() }?.value
         return status()

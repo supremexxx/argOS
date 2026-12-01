@@ -16,6 +16,10 @@ for (const [name, build] of Object.entries(vectorFiles)) {
   });
 }
 
+test("no route expectation carries a private marker", () => {
+  for (const vector of vectorFiles["routes.json"]().cases) assert.ok(!vector.route.includes(canary), vector.name);
+});
+
 test("no filtered expectation carries a private marker", () => {
   const { cases } = vectorFiles["privacy.json"]();
   assert.ok(cases.some(vector => JSON.stringify(vector.event).includes(canary) && vector.expected));

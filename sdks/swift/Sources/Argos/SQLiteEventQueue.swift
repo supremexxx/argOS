@@ -68,7 +68,7 @@ final class SQLiteEventQueue: EventQueue {
                         held = false
                         continue
                     }
-                    try insert(event, after: &total)
+                    if try !insert(event, after: &total) { held = false }
                 }
                 if case .save(let record) = session { try store(record) }
                 for (name, value) in notes {
@@ -80,22 +80,41 @@ final class SQLiteEventQueue: EventQueue {
         return held
     }
 
-    private func insert(_ event: PendingEvent, after total: inout Int) throws {
-        // The oldest events make room for new ones.
-        var evicted = 0
-        while total + event.body.count > maximumBytes {
-            let oldest = try rows("SELECT sequence, bytes FROM events ORDER BY sequence LIMIT 1") { ($0.integer(0), $0.integer(1)) }
-            guard let (sequence, size) = oldest.first else { break }
-            try run("DELETE FROM events WHERE sequence = ?", [.integer(sequence)])
-            total -= Int(size)
-            evicted += 1
+    /// How many candidates for eviction are read at a time.
+    private static let candidates = 64
+
+    /// False when the event cannot be held.
+    private func insert(_ event: PendingEvent, after total: inout Int) throws -> Bool {
+        let importance = Value.integer(Int64(event.importance.rawValue))
+        var needed = total + event.body.count - maximumBytes
+        // The events to give up, chosen before any is deleted: nothing goes when
+        // all that may would not make enough room.
+        var victims: [(sequence: Int64, bytes: Int64)] = []
+        while needed > 0 {
+            let found = try rows("SELECT sequence, bytes FROM events WHERE importance <= ? ORDER BY importance, sequence LIMIT ? OFFSET ?",
+                                 [importance, .integer(Int64(Self.candidates)), .integer(Int64(victims.count))]) {
+                (sequence: $0.integer(0), bytes: $0.integer(1))
+            }
+            guard !found.isEmpty else {
+                try count("queue_full", 1)
+                return false
+            }
+            for candidate in found where needed > 0 {
+                victims.append(candidate)
+                needed -= Int(candidate.bytes)
+            }
         }
-        if evicted > 0 { try count("queue_full", evicted) }
-        try run("INSERT INTO events (id, body, bytes, queued_at, attempt, next_at) VALUES (?, ?, ?, ?, ?, ?)", [
+        for victim in victims {
+            try run("DELETE FROM events WHERE sequence = ?", [.integer(victim.sequence)])
+            total -= Int(victim.bytes)
+        }
+        if !victims.isEmpty { try count("queue_full", victims.count) }
+        try run("INSERT INTO events (id, body, bytes, queued_at, attempt, next_at, importance) VALUES (?, ?, ?, ?, ?, ?, ?)", [
             .text(event.id), .blob(event.body), .integer(Int64(event.body.count)),
-            .integer(event.queuedAt), .integer(Int64(event.attempt)), .integer(event.nextAt)
+            .integer(event.queuedAt), .integer(Int64(event.attempt)), .integer(event.nextAt), importance
         ])
         total += event.body.count
+        return true
     }
 
     private func store(_ record: SessionRecord?) throws {
@@ -122,7 +141,7 @@ final class SQLiteEventQueue: EventQueue {
         }
     }
 
-    private static let columns = "SELECT id, body, queued_at, attempt, next_at FROM events"
+    private static let columns = "SELECT id, body, queued_at, attempt, next_at, importance FROM events"
 
     func due(at time: Int64, limit: Int) throws -> [PendingEvent] {
         try recovering {
@@ -137,7 +156,8 @@ final class SQLiteEventQueue: EventQueue {
     }
 
     private static func event(_ row: Row) -> PendingEvent {
-        var event = PendingEvent(id: row.text(0), body: row.blob(1), queuedAt: row.integer(2))
+        var event = PendingEvent(id: row.text(0), body: row.blob(1), queuedAt: row.integer(2),
+                                 importance: Importance(rawValue: Int(row.integer(5))) ?? .ordinary)
         event.attempt = Int(row.integer(3))
         event.nextAt = row.integer(4)
         return event
@@ -151,6 +171,8 @@ final class SQLiteEventQueue: EventQueue {
                     case let .remove(id, code):
                         try run("DELETE FROM events WHERE id = ?", [.text(id)])
                         if let code, sqlite3_changes(database) > 0 { try count(code, 1) }
+                    case let .lose(code, number):
+                        try count(code, number)
                     case let .postpone(id, time, attempt):
                         try run("UPDATE events SET next_at = ?, attempt = COALESCE(?, attempt) WHERE id = ?",
                                 [.integer(time), attempt.map { .integer(Int64($0)) } ?? .null, .text(id)])
@@ -257,8 +279,11 @@ final class SQLiteEventQueue: EventQueue {
             try run("""
                 CREATE TABLE IF NOT EXISTS events (
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, body BLOB NOT NULL,
-                    bytes INTEGER NOT NULL, queued_at INTEGER NOT NULL, attempt INTEGER NOT NULL, next_at INTEGER NOT NULL)
+                    bytes INTEGER NOT NULL, queued_at INTEGER NOT NULL, attempt INTEGER NOT NULL, next_at INTEGER NOT NULL,
+                    importance INTEGER NOT NULL DEFAULT 1)
                 """)
+            try addImportance()
+            try run("CREATE INDEX IF NOT EXISTS events_importance ON events (importance, sequence, bytes)")
             try run("CREATE TABLE IF NOT EXISTS losses (reason TEXT PRIMARY KEY, count INTEGER NOT NULL)")
             try run("CREATE TABLE IF NOT EXISTS session (id TEXT NOT NULL, last_activity INTEGER NOT NULL, background_since INTEGER, crashed INTEGER NOT NULL)")
             try run("CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -266,6 +291,20 @@ final class SQLiteEventQueue: EventQueue {
         } catch {
             close()
             throw error
+        }
+    }
+
+    /// A queue written by an earlier version has no importance: its crashes and
+    /// errors are recognized by their type, as written by this SDK.
+    private func addImportance() throws {
+        guard try rows("SELECT 1 FROM pragma_table_info('events') WHERE name = 'importance'", [], { _ in () }).isEmpty else { return }
+        try transaction {
+            try run("ALTER TABLE events ADD COLUMN importance INTEGER NOT NULL DEFAULT 1")
+            for family in ["crash", "error"] {
+                try run("UPDATE events SET importance = ? WHERE instr(body, ?) > 0", [
+                    .integer(Int64(Importance.report.rawValue)), .blob(Array("\"event_type\":\"\(family).".utf8))
+                ])
+            }
         }
     }
 

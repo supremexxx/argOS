@@ -70,10 +70,10 @@ internal class Destination(settings: ArgosDestination) {
         origin = "https://${host.lowercase()}:${if (endpoint.port < 0) 443 else endpoint.port}"
     }
 
-    private companion object {
+    companion object {
         const val PATH = "/api/ingest/v1/envelopes"
-        const val SEQUENCE: Byte = 0x30
-        val collectionKey = Regex("argos_ingest_[A-Za-z0-9_-]+")
+        private const val SEQUENCE: Byte = 0x30
+        private val collectionKey = Regex("argos_ingest_[A-Za-z0-9_-]+")
     }
 }
 

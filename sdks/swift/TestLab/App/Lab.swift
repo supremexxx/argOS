@@ -33,7 +33,8 @@ final class Lab: Sendable {
                 "payload.category": ["checkout"],
                 "payload.screen": ["Checkout"],
                 "breadcrumbs[].name": ["Checkout", "checkout.open"],
-                "attributes.phase": ["checkout"]
+                "attributes.phase": ["checkout"],
+                "payload.route": ["/items/{item}"]
             ],
             consent: environment["ARGOS_CONSENT"] != "false",
             destination: destination,
@@ -45,7 +46,9 @@ final class Lab: Sendable {
             sessionTimeout: environment["ARGOS_SESSION_TIMEOUT"].flatMap(Double.init) ?? 30 * 60,
             captureSystemDiagnostics: environment["ARGOS_DIAGNOSTICS"] == "true",
             detectHangs: environment["ARGOS_HANGS"] == "true",
-            hangThreshold: (environment["ARGOS_HANG_THRESHOLD"].flatMap(Double.init) ?? 5000) / 1000)
+            hangThreshold: (environment["ARGOS_HANG_THRESHOLD"].flatMap(Double.init) ?? 5000) / 1000,
+            captureNetwork: environment["ARGOS_NETWORK"] == "true",
+            capturePerformance: environment["ARGOS_PERFORMANCE"] == "true")
         do {
             let client = try ArgosClient(configuration: configuration)
             client.start()
@@ -62,6 +65,19 @@ final class Lab: Sendable {
             throw CheckoutError()
         } catch {
             client?.captureError(error)
+        }
+    }
+
+    /// Asks for addresses and records the requests from the system's metrics.
+    func requests(to target: String) async {
+        guard let client else { return }
+        let delegate = ArgosNetworkDelegate(client: client)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        for address in ["\(target)/items/42?token=synthetic-private-token", "\(target)/accounts/synthetic-private-account",
+                        "http://127.0.0.1:9/items/synthetic-private-account"] {
+            guard let url = URL(string: address) else { continue }
+            _ = try? await session.data(from: url, delegate: delegate)
         }
     }
 
@@ -100,8 +116,8 @@ final class Lab: Sendable {
 }
 
 /// Runs one scenario named by the launch environment, prints the result on a
-/// line of its own and ends the process, except for `hold`, `session`, `crash`
-/// and `trap`.
+/// line of its own and ends the process, except for `hold`, `session`,
+/// `performance`, `crash` and `trap`.
 enum Scenario {
     static func run(_ name: String, in lab: Lab, environment: [String: String]) async {
         let count = environment["ARGOS_COUNT"].flatMap(Int.init) ?? 1
@@ -119,6 +135,18 @@ enum Scenario {
                 if status.pending == 0 || status.suspended { break }
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
+        // An answered request, a missing page and a server that is not there.
+        case "network":
+            await lab.requests(to: environment["ARGOS_TARGET"] ?? "")
+            // The metrics of the last request may follow its end.
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await lab.client?.flush()
+        // Some seconds in front, with the main thread held once for longer than
+        // a frozen frame.
+        case "performance":
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await lab.block(milliseconds: 900)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
         case "context":
             lab.client?.setAttribute(.phase, "checkout")
             lab.client?.captureScreen("Checkout")
@@ -142,6 +170,6 @@ enum Scenario {
         }
         print("ARGOS_RESULT " + lab.summary())
         fflush(stdout)
-        if name != "hold" && name != "session" { exit(0) }
+        if name != "hold" && name != "session" && name != "performance" { exit(0) }
     }
 }

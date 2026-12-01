@@ -20,6 +20,11 @@ struct PrivacyCatalog: Sendable {
         self.allowed = allowed
     }
 
+    /// The listed labels of a path, in no order.
+    func values(_ path: String) -> [String] {
+        allowed[path]?.map { String(decoding: $0, as: UTF8.self) } ?? []
+    }
+
     /// Matches the whole value, byte for byte.
     func allows(_ path: String, _ value: String) -> Bool {
         allowed[path]?.contains(Array(value.utf8)) == true

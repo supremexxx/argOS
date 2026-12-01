@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- Provokes failures on purpose; never ship it to users. -->
     <application
         android:allowBackup="false"
-        android:label="argOS Test Lab">
+        android:label="argOS Test Lab"
+        android:networkSecurityConfig="@xml/network_security_config"
+        tools:targetApi="n">
         <activity
             android:name=".MainActivity"
             android:exported="true">

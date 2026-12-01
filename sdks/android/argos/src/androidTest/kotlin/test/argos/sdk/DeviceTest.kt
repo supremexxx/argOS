@@ -1,5 +1,6 @@
 package test.argos.sdk
 
+import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -42,6 +43,8 @@ class DeviceVectorTest {
 
     @Test fun sessionsMatchTheReference() = VectorRunner.sessions(vectorFile("sessions.json"))
 
+    @Test fun routesMatchTheReference() = VectorRunner.routes(vectorFile("routes.json"))
+
     /** The values of this very system must pass the formats the server applies. */
     @Test fun theDeviceContextOfThisSystemIsKept() {
         for ((field, value) in DeviceContext.current()) assertTrue("$field: $value", Formats.isDeviceValue(value, field))
@@ -80,6 +83,38 @@ class SqliteQueueTest {
     @Test fun keepsTheSession() = QueueContract.keepsTheSessionWithItsEvents(queue(10))
 
     @Test fun keepsNotes() = QueueContract.keepsNotesUntilAPurge(queue())
+
+    @Test fun givesUpTheLeastImportant() = QueueContract.makesRoomAtTheExpenseOfTheLeastImportant(queue(10))
+
+    @Test fun givesUpMany() = QueueContract.makesRoomForALargeEventAtTheExpenseOfMany(queue(800))
+
+    @Test fun aQueueOfAnEarlierVersionIsRead() {
+        assertTrue(directory.mkdirs())
+        SQLiteDatabase.openOrCreateDatabase(database, null).use {
+            it.execSQL(
+                "CREATE TABLE events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, body BLOB NOT NULL, " +
+                    "bytes INTEGER NOT NULL, queued_at INTEGER NOT NULL, attempt INTEGER NOT NULL, next_at INTEGER NOT NULL)",
+            )
+            it.execSQL(
+                "INSERT INTO events (id, body, bytes, queued_at, attempt, next_at) VALUES (?, x'31', 1, 5, 0, 5)",
+                arrayOf<Any>(queued(1).id),
+            )
+            for ((number, type) in listOf(3 to "crash.native", 4 to "error.handled")) {
+                val body = "{\"event_type\":\"$type\"}".toByteArray()
+                it.execSQL(
+                    "INSERT INTO events (id, body, bytes, queued_at, attempt, next_at) VALUES (?, ?, ?, 5, 0, 5)",
+                    arrayOf<Any>(queued(number).id, body, body.size),
+                )
+            }
+        }
+        val queue = queue()
+        assertEquals(
+            listOf(Importance.ORDINARY, Importance.REPORT, Importance.REPORT),
+            queue.due(10, 10).map { it.importance },
+        )
+        assertTrue(queue.append(queued(2)))
+        assertEquals(4, queue.pending)
+    }
 
     @Test fun survivesReopening() {
         val first = queue()

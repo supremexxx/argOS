@@ -31,10 +31,10 @@ internal object VectorRunner {
 
     fun privacy(file: Fields) {
         val cases = cases(file)
-        assertTrue("every case is read", cases.size >= 120)
+        assertTrue("every case is read", cases.size >= 200)
         for (case in cases) {
             val name = case["name"] as String
-            assertTrue(name, case["family"] in listOf("error", "crash", "log", "session", "lifecycle", "navigation"))
+            assertTrue(name, case["family"] in listOf("error", "crash", "log", "session", "lifecycle", "navigation", "network", "performance"))
             val catalog = PrivacyCatalog(
                 (case["catalog"] as Fields).entries.associate { (path, labels) ->
                     path as String to (labels as List<*>).map { it as String }
@@ -52,6 +52,18 @@ internal object VectorRunner {
             // Filtering is stable, and what is written reads back unchanged.
             assertEquals(name, expected, PrivacyFilter.filter(clean, catalog))
             assertEquals(name, expected, Json.parse(written)?.value)
+        }
+    }
+
+    fun routes(file: Fields) {
+        val cases = cases(file)
+        assertTrue("every case is read", cases.size >= 30)
+        for (case in cases) {
+            val name = case["name"] as String
+            val templates = (case["templates"] as List<*>).map { it as String }
+            val path = case["path"] as String
+            assertEquals(name, case["route"], Routes.match(templates, path))
+            assertEquals(name, case["route"], Routes.match(templates.reversed(), path))
         }
     }
 
@@ -193,6 +205,46 @@ internal object QueueContract {
         queue.purge()
         queue.open()
         assertNull(queue.session())
+    }
+
+    fun makesRoomAtTheExpenseOfTheLeastImportant(queue: EventQueue) {
+        // The queue holds at most ten bytes: two events of four.
+        fun add(number: Int, importance: Importance, bytes: Int = 4) =
+            queue.append(queued(number, bytes).copy(importance = importance))
+        fun held() = queue.due(1000, 10).map { it.id }
+        assertTrue(add(1, Importance.REPORT))
+        assertTrue(add(2, Importance.MEASURE))
+        assertTrue(add(3, Importance.ORDINARY))
+        assertEquals(listOf(queued(1).id, queued(3).id), held())
+        // A measure gives way to everything else.
+        assertFalse(add(4, Importance.MEASURE))
+        assertTrue(add(5, Importance.REPORT))
+        assertEquals(listOf(queued(1).id, queued(5).id), held())
+        assertTrue(add(6, Importance.REPORT))
+        assertEquals(listOf(queued(5).id, queued(6).id), held())
+        assertEquals(Importance.REPORT, queue.due(1000, 1).single().importance)
+        assertEquals(mapOf("queue_full" to 4), queue.losses)
+        // Nothing goes when everything that may would not make enough room.
+        queue.purge()
+        queue.open()
+        assertTrue(add(7, Importance.MEASURE))
+        assertTrue(add(8, Importance.REPORT))
+        assertFalse(add(9, Importance.MEASURE, bytes = 8))
+        assertEquals(listOf(queued(7).id, queued(8).id), held())
+        assertEquals(mapOf("queue_full" to 5), queue.losses)
+    }
+
+    fun makesRoomForALargeEventAtTheExpenseOfMany(queue: EventQueue) {
+        // The queue holds at most 800 bytes.
+        for (number in 1..200) {
+            val importance = if (number % 100 == 0) Importance.REPORT else Importance.MEASURE
+            queue.append(queued(number).copy(importance = importance))
+        }
+        assertTrue(queue.append(queued(201, bytes = 600).copy(importance = Importance.REPORT)))
+        // The 150 oldest measures went, and neither report.
+        val held = queue.due(1000, 300).map { it.id }
+        assertEquals((listOf(100) + (152..201)).map { queued(it).id }, held)
+        assertEquals(mapOf("queue_full" to 150), queue.losses)
     }
 
     fun keepsNotesUntilAPurge(queue: EventQueue) {

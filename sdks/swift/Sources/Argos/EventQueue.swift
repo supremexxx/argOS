@@ -1,16 +1,35 @@
+/// What a full queue gives up first.
+enum Importance: Int, Sendable {
+    /// Measures of the network and of performance.
+    case measure = 0
+    case ordinary = 1
+    /// Crashes, hangs and errors.
+    case report = 2
+
+    init(eventType: String) {
+        switch eventType.prefix(while: { $0 != "." }) {
+        case "crash", "error": self = .report
+        case "network", "performance": self = .measure
+        default: self = .ordinary
+        }
+    }
+}
+
 /// One filtered event waiting for delivery.
 struct PendingEvent: Sendable, Equatable {
     let id: String
     let body: [UInt8]
     /// Unix milliseconds; retention counts from here.
     let queuedAt: Int64
+    let importance: Importance
     var attempt = 0
     var nextAt: Int64
 
-    init(id: String, body: [UInt8], queuedAt: Int64) {
+    init(id: String, body: [UInt8], queuedAt: Int64, importance: Importance = .ordinary) {
         self.id = id
         self.body = body
         self.queuedAt = queuedAt
+        self.importance = importance
         nextAt = queuedAt
     }
 }
@@ -21,6 +40,8 @@ enum QueueChange: Sendable, Equatable {
     case remove(id: String, lossCode: String? = nil)
     /// A nil attempt keeps the current one.
     case postpone(id: String, until: Int64, attempt: Int? = nil)
+    /// Counts events that never reached the queue.
+    case lose(code: String, count: Int)
 }
 
 /// What a commit does to the stored session.
@@ -38,7 +59,9 @@ protocol EventQueue: AnyObject {
     /// Releases the storage. `purge` still works afterwards.
     func close()
     /// Adds the events, updates the session and writes the notes, all or
-    /// nothing. False when an event cannot be held and was counted as lost.
+    /// nothing. A full queue drops events of the least importance first, the
+    /// oldest among them, and never one more important than the new event. False
+    /// when an event cannot be held and was counted as lost.
     @discardableResult
     func commit(_ events: [PendingEvent], session: SessionUpdate, notes: [String: String]) throws -> Bool
     func session() throws -> SessionRecord?
@@ -103,10 +126,23 @@ final class MemoryEventQueue: EventQueue {
             losses["oversize", default: 0] += 1
             return false
         }
-        // The oldest events make room for new ones.
-        while bytes + event.body.count > maximumBytes {
-            bytes -= events.removeFirst().body.count
-            losses["queue_full", default: 0] += 1
+        var needed = bytes + event.body.count - maximumBytes
+        if needed > 0 {
+            // Nothing is dropped when dropping all that may go would not do.
+            let spare = events.reduce(0) { $1.importance.rawValue <= event.importance.rawValue ? $0 + $1.body.count : $0 }
+            guard spare >= needed else {
+                losses["queue_full", default: 0] += 1
+                return false
+            }
+            while needed > 0 {
+                // The first of the least importance, as events are in order of arrival.
+                guard let index = events.indices.min(by: { events[$0].importance.rawValue < events[$1].importance.rawValue })
+                else { break }
+                let size = events.remove(at: index).body.count
+                bytes -= size
+                needed -= size
+                losses["queue_full", default: 0] += 1
+            }
         }
         events.append(event)
         bytes += event.body.count
@@ -133,6 +169,8 @@ final class MemoryEventQueue: EventQueue {
                 guard let index = events.firstIndex(where: { $0.id == id }) else { continue }
                 events[index].nextAt = time
                 if let attempt { events[index].attempt = attempt }
+            case let .lose(code, count):
+                losses[code, default: 0] += count
             }
         }
     }

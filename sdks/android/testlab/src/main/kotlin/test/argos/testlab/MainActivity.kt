@@ -66,16 +66,30 @@ class MainActivity : Activity() {
             }
             "block" -> list.post { lab.block() }
         }
-        list.post {
+        val finish = {
             thread {
                 lab.run(scenario)
                 Log.i("ArgosTestLab", "ARGOS_RESULT ${settings.getString("ARGOS_RUN")} ${lab.summary()}")
                 show()
             }
         }
+        // Draws many frames, one of them held for longer than a frozen frame.
+        fun animate(step: Int) {
+            if (step == FRAMES) {
+                finish()
+                return
+            }
+            summary.text = step.toString()
+            if (step == FRAMES / 2) list.post { lab.block(FREEZE) }
+            list.postDelayed({ animate(step + 1) }, 50)
+        }
+        list.post { if (scenario == "performance") animate(0) else finish() }
     }
 
     private companion object {
+        const val FRAMES = 60
+        const val FREEZE = 900L
+
         /** One client for the process, whatever happens to the activity. */
         var lab: Lab? = null
     }
