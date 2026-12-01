@@ -44,10 +44,38 @@ function readinessProbe(storage) {
     return pending;
   };
 }
-export function createIngestionHandler(storage, policies = new Map(), origins = new Set()) {
+export const defaultLimits=Object.freeze({ key:{ rate:50, burst:100 }, rejected:{ rate:1, burst:30 } });
+// Token buckets held in memory by this process, with a bounded number of keys.
+export function createLimiter({ rate, burst }, now=Date.now) {
+  const buckets=new Map();
+  function current(key) {
+    const time=now(), saved=buckets.get(key);
+    const tokens=saved ? Math.min(burst, saved.tokens+(time-saved.time)/1000*rate) : burst;
+    return { tokens, time };
+  }
+  function store(key,state) {
+    buckets.delete(key);
+    buckets.set(key,state);
+    // The least recently used bucket makes room.
+    if (buckets.size>10000) buckets.delete(buckets.keys().next().value);
+  }
+  const wait=tokens=>Math.max(1,Math.ceil((1-tokens)/rate));
+  return {
+    // Seconds to wait before the next request, or 0 when one is available.
+    blocked(key) { const state=current(key); return state.tokens>=1 ? 0 : wait(state.tokens); },
+    take(key) {
+      const state=current(key);
+      if (state.tokens<1) { store(key,state); return wait(state.tokens); }
+      state.tokens--; store(key,state); return 0;
+    }
+  };
+}
+export function createIngestionHandler(storage, policies = new Map(), origins = new Set(), limits = defaultLimits) {
   if (!storage || typeof storage.resolve !== "function" || typeof storage.commit !== "function") throw new TypeError("invalid storage");
   let active=0;
   const isReady=readinessProbe(storage);
+  const perKey=limits.key && createLimiter(limits.key), rejected=limits.rejected && createLimiter(limits.rejected);
+  const slowDown=(res,seconds)=>{ res.setHeader("retry-after",String(seconds)); return respond(res,429); };
   return async (req,res) => {
     res.on("error",()=>{});
     if (!req.socket.encrypted) return respond(res,403);
@@ -73,12 +101,18 @@ export function createIngestionHandler(storage, policies = new Map(), origins = 
     if (req.method !== "POST") { res.setHeader("allow","POST"); return respond(res,405); }
     const authorization=onlyHeader(req,"authorization");
     if (typeof authorization!=="string" || !authorization.startsWith("Bearer ")) return respond(res,401);
+    const address=req.socket.remoteAddress ?? "";
+    // An address that keeps presenting bad keys is refused before any lookup.
+    const refused=rejected?.blocked(address);
+    if (refused) return slowDown(res,refused);
     if (active >= 16) { res.setHeader("retry-after","2"); return respond(res,503); }
     active++;
     try {
       let scope;
       try { scope=await storage.resolve(authorization.slice(7)); } catch { return respond(res,503); }
-      if (!scope) return respond(res,401);
+      if (!scope) { rejected?.take(address); return respond(res,401); }
+      const limited=perKey?.take(scope.credential_id);
+      if (limited) return slowDown(res,limited);
       const type=onlyHeader(req,"content-type");
       if (type!=="application/json") return respond(res,415);
       const headers=req.rawHeaders.filter((_,i)=>i%2===0).map(x=>x.toLowerCase());
@@ -91,24 +125,31 @@ export function createIngestionHandler(storage, policies = new Map(), origins = 
   };
 }
 
-export async function startIngestion({engine,sqlitePath,connectionString,certPath,keyPath,privacyCatalogPath,allowedOrigins,host="127.0.0.1",port=8444}) {
+export async function startIngestion({engine,sqlitePath,connectionString,certPath,keyPath,privacyCatalogPath,allowedOrigins,limits,host="127.0.0.1",port=8444}) {
   if (!certPath || !keyPath) throw new Error("TLS certificate and key are required");
   const tls={cert:readFileSync(certPath),key:readFileSync(keyPath),minVersion:"TLSv1.2"};
   const policies=privacyCatalogPath === undefined ? new Map() : loadPrivacyPolicies(privacyCatalogPath);
   const origins=parseOrigins(allowedOrigins);
   const storage=await openStorage({engine,sqlitePath,connectionString});
-  const server=createServer(tls,createIngestionHandler(storage,policies,origins));
+  const server=createServer(tls,createIngestionHandler(storage,policies,origins,limits));
   server.requestTimeout=15000; server.headersTimeout=10000; server.keepAliveTimeout=5000; server.maxConnections=128;
   try { await new Promise((resolve,reject)=>{ server.once("error",reject); server.listen(port,host,resolve); }); }
   catch(error) { await storage.close(); throw error; }
   server.on("close",()=>{ void storage.close(); });
   return server;
 }
+// ARGOS_INGEST_RATE sets requests per second for one key; 0 disables both limits.
+export function limitsFrom(value) {
+  if (value === undefined || value === "") return defaultLimits;
+  const rate=Number(value);
+  if (!Number.isInteger(rate) || rate<0 || rate>100000) throw new Error("invalid ingestion rate");
+  return rate === 0 ? {} : { key:{ rate, burst:2*rate }, rejected:defaultLimits.rejected };
+}
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const port=Number(process.env.ARGOS_INGEST_PORT ?? 8444);
   if (!Number.isInteger(port) || port<1 || port>65535) throw new Error("invalid port");
   try {
-    const server=await startIngestion({ engine:process.env.ARGOS_ENGINE, sqlitePath:process.env.ARGOS_SQLITE_PATH, connectionString:process.env.ARGOS_DATABASE_URL, certPath:process.env.ARGOS_TLS_CERT, keyPath:process.env.ARGOS_TLS_KEY, privacyCatalogPath:process.env.ARGOS_PRIVACY_CATALOG, allowedOrigins:process.env.ARGOS_INGEST_ORIGINS, host:process.env.ARGOS_INGEST_HOST ?? "127.0.0.1", port });
+    const server=await startIngestion({ engine:process.env.ARGOS_ENGINE, sqlitePath:process.env.ARGOS_SQLITE_PATH, connectionString:process.env.ARGOS_DATABASE_URL, certPath:process.env.ARGOS_TLS_CERT, keyPath:process.env.ARGOS_TLS_KEY, privacyCatalogPath:process.env.ARGOS_PRIVACY_CATALOG, allowedOrigins:process.env.ARGOS_INGEST_ORIGINS, limits:limitsFrom(process.env.ARGOS_INGEST_RATE), host:process.env.ARGOS_INGEST_HOST ?? "127.0.0.1", port });
     for (const signal of ["SIGINT","SIGTERM"]) process.once(signal,()=>server.close());
   } catch (error) {
     console.error(/^invalid (privacy catalog|ingestion origins):/.test(error.message) ? error.message : "ingestion startup failed");

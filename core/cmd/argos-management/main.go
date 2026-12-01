@@ -34,6 +34,8 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	cert := flags.String("tls-cert", "", "TLS certificate path")
 	key := flags.String("tls-key", "", "TLS private key path")
 	dashboard := flags.String("dashboard", "", "directory of a built dashboard to serve")
+	requestRate := flags.Int("requests-per-second", 20, "API requests per second for one address, 0 to disable")
+	signinRate := flags.Int("signins-per-minute", 10, "sign-in and MFA attempts per minute for one address, 0 to disable")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -106,6 +108,17 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 			return errors.New("dashboard directory must hold a built index.html")
 		}
 	}
+	var requests, credentials *transport.Limiter
+	if *requestRate < 0 || *signinRate < 0 {
+		return errors.New("request limits cannot be negative")
+	}
+	if *requestRate > 0 {
+		requests = transport.NewLimiter(float64(*requestRate), 5**requestRate)
+	}
+	if *signinRate > 0 {
+		credentials = transport.NewLimiter(float64(*signinRate)/60, *signinRate)
+	}
+	handler = transport.RateLimit(handler, requests, credentials)
 	listener, err := net.Listen("tcp", *address)
 	if err != nil {
 		return errors.New("management listener unavailable")

@@ -11,7 +11,7 @@ import { readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { Client } from "pg";
 import test from "node:test";
-import { startIngestion, createIngestionHandler, parseOrigins } from "../../ingestion/server.mjs";
+import { startIngestion, createIngestionHandler, parseOrigins, createLimiter, limitsFrom, defaultLimits } from "../../ingestion/server.mjs";
 import { openStorage } from "../../ingestion/storage.mjs";
 import { filterForPersistence } from "../../protocol/contracts/v1/privacy.mjs";
 import envelope from "../../protocol/fixtures/v1/valid-error-envelope.json" with { type: "json" };
@@ -182,6 +182,34 @@ test("ingestion allows only listed web origins", async () => {
     assert.equal(refused.headers["access-control-allow-origin"], undefined);
   }
   assert.equal((await call(handler, "POST", "https://evil.example.test")).headers["access-control-allow-origin"], undefined);
+});
+
+test("ingestion limits each key and repeated bad keys", async () => {
+  let time = 0;
+  const bucket = createLimiter({ rate: 2, burst: 2 }, () => time);
+  assert.deepEqual([bucket.take("a"), bucket.take("a"), bucket.take("a"), bucket.blocked("a"), bucket.take("b")], [0, 0, 1, 1, 0]);
+  time = 500;
+  assert.deepEqual([bucket.blocked("a"), bucket.take("a"), bucket.take("a")], [0, 0, 1]);
+  assert.deepEqual([limitsFrom(undefined), limitsFrom("0"), limitsFrom("5").key], [defaultLimits, {}, { rate: 5, burst: 10 }]);
+  for (const invalid of ["-1", "1.5", "many"]) assert.throws(() => limitsFrom(invalid));
+  let lookups = 0;
+  const storage = { resolve: async key => { lookups++; return key === "argos_ingest_good" ? { project_id: "p", credential_id: "c" } : null; }, commit: () => "committed" };
+  const handler = createIngestionHandler(storage, new Map(), new Set(), { key: { rate: 0.001, burst: 1 }, rejected: { rate: 0.001, burst: 2 } });
+  async function call(key, remoteAddress) {
+    const req = Readable.from([]); req.socket = { encrypted: true, remoteAddress }; req.method = "POST"; req.url = "/api/ingest/v1/envelopes";
+    req.headers = { authorization: "Bearer " + key }; req.rawHeaders = ["Authorization", req.headers.authorization];
+    const res = new EventEmitter(); res.headersSent = false; res.headers = {};
+    res.setHeader = (name, value) => { res.headers[name] = value; };
+    res.writeHead = status => { res.status = status; res.headersSent = true; }; res.end = () => {};
+    await handler(req, res);
+    return res;
+  }
+  assert.deepEqual([(await call("argos_ingest_good", "a")).status, (await call("argos_ingest_good", "a")).status], [415, 429]);
+  assert.deepEqual([(await call("bad", "b")).status, (await call("bad", "b")).status], [401, 401]);
+  const before = lookups, refused = await call("bad", "b");
+  assert.deepEqual([refused.status, lookups], [429, before]);
+  assert.ok(Number(refused.headers["retry-after"]) > 0);
+  assert.equal((await call("bad", "c")).status, 401);
 });
 
 test("ingestion bounds simultaneous requests before database resolution", async () => {

@@ -194,6 +194,15 @@ func TestManagementContract(t *testing.T) {
 			call("replayJob", dead, "", "", "token")
 			call("createSession", "", "", fmt.Sprintf(`{"login":"owner@example.test","password":%q,"project_id":%q,"code":%q}`, password, instance.Project, code()), "origin")
 			call("renewSessionMFA", "", "", fmt.Sprintf(`{"code":%q}`, code()), "session")
+			// Signing in over a session replaces it.
+			previous := cookie
+			call("createSession", "", "", fmt.Sprintf(`{"login":"owner@example.test","password":%q,"project_id":%q,"code":%q}`, password, instance.Project, code()), "session")
+			current := cookie
+			cookie = previous
+			if response := send(operations["getIssue"], ids, "", "", "session"); response.Code != http.StatusUnauthorized {
+				t.Fatal("replaced session still works", response.Code)
+			}
+			cookie = current
 			call("exportEvent", "", "", fmt.Sprintf(`{"login":"owner@example.test","password":%q}`, password), "session")
 			call("deleteSession", "", "", "", "session")
 			if len(called) != len(operations) {

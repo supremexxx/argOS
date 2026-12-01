@@ -22,6 +22,6 @@ Sign-in with login, password, project ID and MFA code; incident list filtered by
 
 - The project ID is typed once: the browser then offers the last ten that signed in, kept in local storage. No route lists the projects of a user, because a session belongs to one project from sign-in.
 - MFA proof lasts five minutes. The page then offers to enter a new code.
-- The session is remembered by the browser tab. While it is open, signing in from another tab is refused until sign-out or expiry (30 minutes idle).
+- The session is remembered by the browser tab. Signing in again, from this or another tab, replaces it, and other tabs must then sign in again.
 - Incident titles are the filtered error type or crash category, so unlisted values show as `[redacted]`. The list has no search, charts or live updates.
 - English only. Accessibility has not been audited and no browser matrix is verified.

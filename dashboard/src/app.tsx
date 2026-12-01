@@ -5,7 +5,7 @@ import type { Api, Frame, IssueSummary, Status, TelemetryEvent } from "./api.ts"
 
 function explain(error: unknown, signingIn = false) {
   if (!(error instanceof ApiError)) return "The server cannot be reached.";
-  if (signingIn && error.status === 400) return "A session is already open in this browser. Sign out in its tab, or wait for it to expire.";
+  if (error.status === 429) return "Too many attempts. Wait a moment and try again.";
   if (error.status === 401) return signingIn ? "Sign-in refused. Check the credentials and use a new code." : "The session ended. Sign in again.";
   if (error.status === 404) return "Not found, or access requires a new MFA proof.";
   return `The request failed (${error.status}).`;
