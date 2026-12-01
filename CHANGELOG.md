@@ -11,5 +11,5 @@ No version has been released.
 - Worker for logs, spans, and exact grouping of errors and crashes.
 - TLS management API with resource authorization, browser sessions, triage and audited export.
 - Retention command, liveness and readiness probes, end-to-end pipeline test.
-- Draft Node adapter of the JavaScript SDK for error capture and delivery.
+- Draft JavaScript SDK for Node and browsers: error capture and delivery.
 - No published SDK packages, dashboard or production distributions yet.

@@ -1,3 +1,5 @@
+import { utf8Length } from "../../../protocol/contracts/v1/formats.mjs";
+
 // Bounded queue of filtered events. Storage is synchronous so that a report can
 // be saved while the process is failing, and every change is one whole write.
 export const queueDefaults = Object.freeze({ maxBytes: 10 * 1024 * 1024 });
@@ -24,7 +26,7 @@ export function openQueue(storage, { maxBytes = queueDefaults.maxBytes } = {}) {
 
   return {
     push(event, now) {
-      const bytes = Buffer.byteLength(JSON.stringify(event));
+      const bytes = utf8Length(JSON.stringify(event));
       if (bytes > maxBytes) { lose("oversize"); save(); return false; }
       let total = entries.reduce((sum, entry) => sum + entry.bytes, bytes);
       // The oldest reports make room for new ones.
@@ -58,7 +60,12 @@ export function openQueue(storage, { maxBytes = queueDefaults.maxBytes } = {}) {
       entries = kept;
       save();
     },
-    purge() { entries = []; save(); },
+    purge() {
+      entries = [];
+      // Storage shared with other instances is emptied as a whole.
+      try { storage.clear?.(); } catch { storageFailures++; }
+      save();
+    },
     due: now => entries.filter(entry => entry.nextAt <= now),
     find: ids => entries.filter(entry => ids.includes(entry.event.event_id)),
     stats: () => ({ pending: entries.length, losses: { ...losses }, storageFailures })
