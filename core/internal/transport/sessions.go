@@ -75,7 +75,8 @@ func (h SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/api/v1/session/login":
-		if len(r.Header.Values("Authorization")) > 0 || len(r.CookiesNamed("__Host-argos_session")) > 0 {
+		previous := r.CookiesNamed("__Host-argos_session")
+		if len(r.Header.Values("Authorization")) > 0 || len(previous) > 1 {
 			writeError(w, http.StatusBadRequest)
 			return
 		}
@@ -108,6 +109,16 @@ func (h SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeAccessError(w, err)
 			}
 			return
+		}
+		// A new sign-in replaces the browser's session; a failed one left it alone.
+		if len(previous) == 1 {
+			if err := h.Sessions.Revoke(r.Context(), previous[0].Value); err != nil && !errors.Is(err, platform.Unauthorized) {
+				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = h.Sessions.Revoke(cleanup, result.Session)
+				cancel()
+				writeAccessError(w, err)
+				return
+			}
 		}
 		http.SetCookie(w, &http.Cookie{Name: "__Host-argos_session", Value: result.Session, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: result.ExpiresAt})
 		_ = json.NewEncoder(w).Encode(struct {
