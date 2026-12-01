@@ -84,6 +84,40 @@ func body(source io.Reader, encoding string) ([]byte, error) {
 	}
 }
 
+// header decodes only the fields the envelope schema constrains, with each
+// event replaced by null. Other members are never expanded.
+func header(text []byte, found *scanner) (map[string]any, bool) {
+	var skeleton bytes.Buffer
+	last := 0
+	for _, at := range found.events {
+		skeleton.Write(text[last:at.start])
+		skeleton.WriteString("null")
+		last = at.end
+	}
+	skeleton.Write(text[last:])
+	var root map[string]json.RawMessage
+	if json.Unmarshal(skeleton.Bytes(), &root) != nil || root == nil {
+		return nil, false
+	}
+	data := map[string]any{}
+	for _, name := range []string{"schema_version", "envelope_id", "sent_at"} {
+		if raw, present := root[name]; present {
+			var value string
+			if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &value) != nil {
+				return nil, false
+			}
+			data[name] = value
+		}
+	}
+	if raw, present := root["events"]; present {
+		if len(raw) == 0 || raw[0] != '[' {
+			return nil, false
+		}
+		data["events"] = make([]any, len(found.events))
+	}
+	return data, true
+}
+
 // Decode reads one bounded envelope. It returns a Refusal for an envelope that
 // is rejected as a whole.
 func Decode(source io.Reader, encoding string, structure Structure) (Envelope, error) {
@@ -102,29 +136,15 @@ func Decode(source io.Reader, encoding string, structure Structure) (Envelope, e
 		}
 		return envelope, RefusedMalformed
 	}
-	// Wire-invalid events are replaced before decoding the whole envelope.
-	var clean bytes.Buffer
-	last := 0
-	for index, at := range found.events {
-		if _, bad := found.errors[index]; bad {
-			clean.Write(text[last:at.start])
-			clean.WriteString("null")
-			last = at.end
-		}
-	}
-	clean.Write(text[last:])
-	var data any
-	if json.Unmarshal(clean.Bytes(), &data) != nil || !structure.Batch(data) {
+	data, ok := header(text, found)
+	if !ok || !structure.Batch(data) {
 		return envelope, RefusedMalformed
 	}
-	object := data.(map[string]any)
-	envelope.ID, _ = object["envelope_id"].(string)
-	items, _ := object["events"].([]any)
-	if len(items) != len(found.events) {
-		return Envelope{}, RefusedMalformed
-	}
-	for index, item := range items {
-		raw := text[found.events[index].start:found.events[index].end]
+	envelope.ID, _ = data["envelope_id"].(string)
+	// One event is decoded at a time, so that memory follows the event limit and
+	// not the envelope limit.
+	for index, at := range found.events {
+		raw := text[at.start:at.end]
 		event := WireEvent{JSON: string(raw), Rejection: found.errors[index]}
 		var fields map[string]json.RawMessage
 		var id string
@@ -132,7 +152,8 @@ func Decode(source io.Reader, encoding string, structure Structure) (Envelope, e
 			event.ID = id
 		}
 		if event.Rejection == "" {
-			if !structure.Event(item) {
+			var item any
+			if json.Unmarshal(raw, &item) != nil || !structure.Event(item) {
 				event.Rejection = "invalid_event"
 			} else {
 				event.Kind, _ = item.(map[string]any)["event_type"].(string)

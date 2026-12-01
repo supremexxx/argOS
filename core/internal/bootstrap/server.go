@@ -28,7 +28,19 @@ import (
 	"github.com/supremexxx/argOS/core/internal/transport"
 )
 
-const ingestionConnections = 128
+const (
+	ingestionConnections  = 128
+	managementConnections = 256
+)
+
+// TLSServer bounds both directions of every exchange and speaks HTTP/1.1 only:
+// an HTTP/2 client can hold many streams and a connection slot open by refusing
+// to receive its answers.
+func TLSServer(handler http.Handler, read, idle time.Duration) *http.Server {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	return &http.Server{Handler: handler, Protocols: protocols, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: read, WriteTimeout: 2 * read, IdleTimeout: idle, MaxHeaderBytes: 16384, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+}
 
 // Prepared holds everything a server start needs besides its database, so that
 // a configuration can be checked without opening it.
@@ -203,9 +215,7 @@ func Serve(ctx context.Context, db *sql.DB, p Prepared, diagnostics io.Writer, r
 			metrics.Add("argos_http_requests_total", 1, "surface", surface, "status", fmt.Sprintf("%dxx", recorder.status/100))
 		})
 	}
-	secured := func(handler http.Handler, read time.Duration, idle time.Duration) *http.Server {
-		return &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: read, IdleTimeout: idle, MaxHeaderBytes: 16384, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
-	}
+
 	var err error
 	if s.ManagementListen != "" {
 		handler, err := ManagementHandlerWithCursorKey(db, s.Engine, p.mfaKey, s.ManagementOrigin, p.cursorKey, p.previousKeys...)
@@ -231,7 +241,7 @@ func Serve(ctx context.Context, db *sql.DB, p Prepared, diagnostics io.Writer, r
 			shared = []transport.Allower{limiter}
 		}
 		handler = p.proxies.Resolve(observed("management", transport.RateLimit(handler, requests, signins, shared...)))
-		if addresses.Management, err = listen(s.ManagementListen, secured(handler, 30*time.Second, time.Minute), true, 0); err != nil {
+		if addresses.Management, err = listen(s.ManagementListen, TLSServer(handler, 30*time.Second, time.Minute), true, managementConnections); err != nil {
 			return err
 		}
 	}
@@ -244,7 +254,7 @@ func Serve(ctx context.Context, db *sql.DB, p Prepared, diagnostics io.Writer, r
 			return err
 		}
 		handler = p.proxies.Resolve(observed("ingestion", handler))
-		if addresses.Ingestion, err = listen(s.IngestListen, secured(handler, 15*time.Second, 5*time.Second), true, ingestionConnections); err != nil {
+		if addresses.Ingestion, err = listen(s.IngestListen, TLSServer(handler, 15*time.Second, 5*time.Second), true, ingestionConnections); err != nil {
 			return err
 		}
 	}

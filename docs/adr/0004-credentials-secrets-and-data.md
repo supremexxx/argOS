@@ -4,7 +4,7 @@ Status: accepted (delegated), 2026-12-01.
 
 ## Decisions
 
-- Rotation creates a new credential with the same project, environment or permissions. The replaced one expires after an overlap (24 hours by default, at most 30 days) and is never extended. A rotated token keeps only the permissions its owner still holds.
+- Rotation creates a new credential with the same project, environment or permissions. The replaced one expires after an overlap (24 hours by default, in the commands and the API; at most 30 days) and is never extended. A rotated token keeps only the permissions its owner still holds.
 - Secrets can be read from files (`NAME_FILE`), so that a deployment can mount them instead of putting them in the environment. Setting both forms is an error.
 - Changing the MFA key re-encrypts all TOTP secrets in one transaction. A wrong current key changes nothing.
 - The cursor key can be replaced while `ARGOS_CURSOR_KEY_PREVIOUS` holds the old one: new cursors use the new key and old ones stay readable until the variable is removed.

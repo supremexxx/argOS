@@ -54,3 +54,12 @@ func TestProtocolFixtures(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownKeywordsAreRefused(t *testing.T) {
+	for _, schema := range []any{map[string]any{"oneOf": []any{true}}, map[string]any{"type": "null"}, map[string]any{"$ref": "urn:x"}, map[string]any{"format": "email"}, "x"} {
+		c := &compiler{document: schema, refs: map[string]*node{}, patterns: engine, formats: map[string]func(string) bool{}}
+		if _, err := c.compile(schema); err == nil {
+			t.Error("accepted", schema)
+		}
+	}
+}

@@ -245,6 +245,12 @@ func (m *Members) Remove(ctx context.Context, project platform.Project, login, a
 	if err = state.revoke(ctx, project); err != nil {
 		return err
 	}
+	// Leaving the organization's last project ends the member's passkeys there,
+	// so that a later invitation does not revive them.
+	if _, err = affected(ctx, state.tx, `UPDATE passkeys SET revoked_at=$1 WHERE org_id=$2 AND user_id=$3 AND revoked_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.org_id=passkeys.org_id AND g.user_id=passkeys.user_id AND g.revoked_audit_id IS NULL)`, state.now, state.org, state.user); err != nil {
+		return err
+	}
 	if err = state.tx.Commit(); err != nil {
 		return dbError(ctx, err)
 	}

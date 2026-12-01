@@ -189,7 +189,7 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 			}
 		}
 	}
-	return mux, nil
+	return transport.IdentifyClient(mux), nil
 }
 
 // firstRun creates the first instance for the holder of a bootstrap token.

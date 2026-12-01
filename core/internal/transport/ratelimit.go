@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/supremexxx/argOS/core/internal/identity"
 	"github.com/supremexxx/argOS/core/internal/platform"
 )
 
@@ -163,6 +164,13 @@ func (p Proxies) Resolve(next http.Handler) http.Handler {
 	})
 }
 
+// IdentifyClient records the resolved client address for the handlers below.
+func IdentifyClient(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(identity.WithClient(r.Context(), clientAddress(r))))
+	})
+}
+
 // clientAddress groups IPv6 clients by /64.
 func clientAddress(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -195,7 +203,7 @@ func RateLimit(next http.Handler, requests, credentials *Limiter, shared ...Allo
 		}
 		switch strings.TrimSuffix(r.URL.Path, "/") {
 		case "/api/v1/session/login", "/api/v1/session/mfa", "/api/v1/mfa/verify", "/api/v1/bootstrap",
-			"/api/v1/session/passkey", "/api/v1/passkeys/options":
+			"/api/v1/session/passkey/options", "/api/v1/session/passkey", "/api/v1/passkeys/options":
 			// The in-memory limit comes first and protects the database.
 			if credentials != nil {
 				limiters = append(limiters, credentials)

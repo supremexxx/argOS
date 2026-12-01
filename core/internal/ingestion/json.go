@@ -1,9 +1,9 @@
 package ingestion
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
-	"regexp"
 	"strconv"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -20,7 +20,48 @@ type wireError string
 
 func (e wireError) Error() string { return string(e) }
 
-var primitive = regexp.MustCompile(`^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`)
+// primitive returns the length of the literal or number starting text, or zero.
+// It runs for every element, so it allocates nothing.
+func primitive(text []byte) int {
+	for _, literal := range []string{"true", "false", "null"} {
+		if len(text) >= len(literal) && string(text[:len(literal)]) == literal {
+			return len(literal)
+		}
+	}
+	i := 0
+	digits := func(from int) int {
+		for from < len(text) && text[from] >= '0' && text[from] <= '9' {
+			from++
+		}
+		return from
+	}
+	if i < len(text) && text[i] == '-' {
+		i++
+	}
+	switch {
+	case i < len(text) && text[i] == '0':
+		i++
+	case i < len(text) && text[i] >= '1' && text[i] <= '9':
+		i = digits(i)
+	default:
+		return 0
+	}
+	if i+1 < len(text) && text[i] == '.' {
+		if end := digits(i + 1); end > i+1 {
+			i = end
+		}
+	}
+	if i < len(text) && (text[i] == 'e' || text[i] == 'E') {
+		from := i + 1
+		if from < len(text) && (text[from] == '+' || text[from] == '-') {
+			from++
+		}
+		if end := digits(from); end > from {
+			i = end
+		}
+	}
+	return i
+}
 
 type span struct{ start, end int }
 
@@ -129,6 +170,23 @@ func keyUnits(token []byte) (string, error) {
 	return string(out), nil
 }
 
+// unpaired reports a surrogate code unit without its partner.
+func unpaired(units string) bool {
+	for i := 0; i+1 < len(units); i += 2 {
+		unit := uint16(units[i])<<8 | uint16(units[i+1])
+		switch {
+		case unit >= 0xd800 && unit < 0xdc00:
+			if i+3 >= len(units) || units[i+2] < 0xdc || units[i+2] > 0xdf {
+				return true
+			}
+			i += 2
+		case unit >= 0xdc00 && unit < 0xe000:
+			return true
+		}
+	}
+	return false
+}
+
 func (s *scanner) record(code string, item int) error {
 	if item == noItem {
 		return wireError(code)
@@ -161,12 +219,14 @@ func (s *scanner) value(depth, item int, eventsArray bool) error {
 		_, err := s.stringToken()
 		return err
 	}
-	token := primitive.Find(s.text[s.pos:])
-	if token == nil {
+	length := primitive(s.text[s.pos:])
+	if length == 0 {
 		return wireError("invalid_json")
 	}
-	s.pos += len(token)
-	if token[0] == '-' || (token[0] >= '0' && token[0] <= '9') {
+	token := s.text[s.pos : s.pos+length]
+	s.pos += length
+	// Only an exponent or hundreds of digits can overflow.
+	if (token[0] == '-' || (token[0] >= '0' && token[0] <= '9')) && (len(token) > 300 || bytes.ContainsAny(token, "eE")) {
 		if n, _ := strconv.ParseFloat(string(token), 64); math.IsInf(n, 0) {
 			return s.record("non_finite_number", item)
 		}
@@ -192,6 +252,12 @@ func (s *scanner) object(depth, item int) error {
 		}
 		if keys[key] {
 			if err = s.record("duplicate_key", item); err != nil {
+				return err
+			}
+		}
+		// Decoders disagree on unpaired surrogates, which could merge two keys.
+		if unpaired(key) {
+			if err = s.record("invalid_key", item); err != nil {
 				return err
 			}
 		}
