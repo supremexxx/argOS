@@ -23,6 +23,9 @@ import javax.net.ssl.TrustManagerFactory
 internal interface Transport {
     fun send(body: ByteArray, compressed: Boolean): Delivery.Response?
 
+    /** Reads a route of the destination with the collection key. */
+    fun get(path: String): Delivery.Response? = null
+
     /** Cancels what is in flight, from any thread and without blocking. */
     fun cancel()
 
@@ -42,6 +45,10 @@ internal object Gzip {
 internal class Destination(settings: ArgosDestination) {
     val url: URL
     val origin: String
+
+    /** An address on this destination's server. */
+    fun url(path: String): URL = URL(url.protocol, url.host, url.port, path)
+
     val key: String = settings.collectionKey
     val anchors: List<Certificate>
 
@@ -102,11 +109,16 @@ internal class HttpsTransport(private val destination: Destination) : Transport 
         return context.socketFactory
     }
 
-    override fun send(body: ByteArray, compressed: Boolean): Delivery.Response? {
+    override fun send(body: ByteArray, compressed: Boolean): Delivery.Response? =
+        exchange(destination.url, "POST", body, compressed)
+
+    override fun get(path: String): Delivery.Response? = exchange(destination.url(path), "GET", null, false)
+
+    private fun exchange(url: URL, method: String, body: ByteArray?, compressed: Boolean): Delivery.Response? {
         var connection: HttpsURLConnection? = null
         var deadline: TimerTask? = null
         return try {
-            val opened = destination.url.openConnection() as HttpsURLConnection
+            val opened = url.openConnection() as HttpsURLConnection
             connection = opened
             synchronized(lock) {
                 if (closed) return null
@@ -119,13 +131,17 @@ internal class HttpsTransport(private val destination: Destination) : Transport 
             opened.connectTimeout = Delivery.TIMEOUT_MILLISECONDS.toInt()
             opened.readTimeout = Delivery.TIMEOUT_MILLISECONDS.toInt()
             opened.useCaches = false
-            opened.requestMethod = "POST"
-            opened.doOutput = true
+            opened.requestMethod = method
             opened.setRequestProperty("Authorization", "Bearer " + destination.key)
-            opened.setRequestProperty("Content-Type", "application/json")
-            if (compressed) opened.setRequestProperty("Content-Encoding", "gzip")
-            opened.setFixedLengthStreamingMode(body.size)
-            opened.outputStream.use { it.write(body) }
+            if (body == null) {
+                opened.setRequestProperty("Accept", "application/json")
+            } else {
+                opened.doOutput = true
+                opened.setRequestProperty("Content-Type", "application/json")
+                if (compressed) opened.setRequestProperty("Content-Encoding", "gzip")
+                opened.setFixedLengthStreamingMode(body.size)
+                opened.outputStream.use { it.write(body) }
+            }
             val status = opened.responseCode
             if (status < 0) return null
             val stream = if (status < 400) opened.inputStream else opened.errorStream

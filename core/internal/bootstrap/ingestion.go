@@ -19,9 +19,11 @@ import (
 // per second allowed to one key; zero disables both limits.
 type IngestionOptions struct {
 	Catalogs map[platform.Project]privacy.Catalog
-	Origins  string
-	KeyRate  int
-	Observe  func(status string)
+	// Remote holds the body of the configuration route of each project.
+	Remote  map[platform.Project][]byte
+	Origins string
+	KeyRate int
+	Observe func(status string)
 }
 
 // IngestionHandler serves health probes and the native ingestion route.
@@ -51,7 +53,7 @@ func IngestionHandler(db *sql.DB, options IngestionOptions) (http.Handler, error
 		return nil, err
 	}
 	config := transport.IngestHandler{
-		Keys: keys.Resolve, Format: validator, Origins: origins, Observe: options.Observe,
+		Keys: keys.Resolve, Format: validator, Origins: origins, Observe: options.Observe, Remote: options.Remote,
 		Service: ingestion.Service{Access: authorization.CollectionAccess{}, Policy: privacy.Filtering{Catalogs: options.Catalogs, Check: validator.Event}, Work: store},
 	}
 	if options.KeyRate > 0 {

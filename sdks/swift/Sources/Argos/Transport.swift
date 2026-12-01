@@ -5,8 +5,14 @@ import Security
 /// certificate, a timeout or a cancelled request.
 protocol Transport: Sendable {
     func send(_ body: [UInt8], compressed: Bool) async -> Delivery.Response?
+    /// Reads a route of the destination with the collection key.
+    func get(_ path: String) async -> Delivery.Response?
     /// Cancels what is in flight. Nothing can be sent afterwards.
     func invalidate()
+}
+
+extension Transport {
+    func get(_ path: String) async -> Delivery.Response? { nil }
 }
 
 /// A validated destination.
@@ -16,6 +22,12 @@ struct Destination: Sendable {
 
     let url: URL
     let origin: String
+    /// An address on this destination's server.
+    func url(path: String) -> URL {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: true)!
+        parts.path = path
+        return parts.url!
+    }
     let key: String
     let anchors: [Data]
 
@@ -80,6 +92,19 @@ final class HTTPSTransport: Transport, @unchecked Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if compressed { request.setValue("gzip", forHTTPHeaderField: "Content-Encoding") }
         request.httpBody = Data(body)
+        return await exchange(request)
+    }
+
+    func get(_ path: String) async -> Delivery.Response? {
+        guard !lock.withLock({ closed }) else { return nil }
+        var request = URLRequest(url: destination.url(path: path), cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "GET"
+        request.setValue("Bearer " + destination.key, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return await exchange(request)
+    }
+
+    private func exchange(_ request: URLRequest) async -> Delivery.Response? {
         do {
             let (stream, answer) = try await session.bytes(for: request)
             guard let answer = answer as? HTTPURLResponse else { return nil }

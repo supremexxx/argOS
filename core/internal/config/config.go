@@ -41,6 +41,7 @@ var Options = []Option{
 	{"ingest-origins", "ARGOS_INGEST_ORIGINS", "", "comma-separated web origins allowed to send telemetry"},
 	{"ingest-rate", "ARGOS_INGEST_RATE", "50", "ingestion requests per second for one key, 0 to disable"},
 	{"privacy-catalog", "ARGOS_PRIVACY_CATALOG", "", "JSON file of the values each project may keep"},
+	{"sdk-config", "ARGOS_SDK_CONFIG", "", "JSON file of the remote configuration each project gives its SDKs"},
 	{"trusted-proxies", "ARGOS_TRUSTED_PROXIES", "", "comma-separated networks whose X-Forwarded-For is believed"},
 	{"workers", "ARGOS_WORKERS", "2", "concurrent event processors, 0 to disable"},
 	{"retention-interval", "ARGOS_RETENTION_INTERVAL", "1h", "delay between retention passes, 0 to disable"},
@@ -58,7 +59,8 @@ type Settings struct {
 	RequestsPerSecond, SigninsPerMinute int
 	IngestListen, IngestOrigins         string
 	IngestRate                          int
-	PrivacyCatalog, TrustedProxies      string
+	PrivacyCatalog, SDKConfig           string
+	TrustedProxies                      string
 	Workers                             int
 	RetentionInterval                   time.Duration
 	ErrorDays, TelemetryDays, EventDays int
@@ -174,6 +176,7 @@ func Load(args []string, getenv func(string) string) (Settings, error) {
 	s.ManagementListen, s.ManagementOrigin, s.Dashboard = values["management-listen"], values["management-origin"], values["dashboard"]
 	s.IngestListen, s.IngestOrigins = values["ingest-listen"], values["ingest-origins"]
 	s.PrivacyCatalog, s.TrustedProxies, s.MetricsListen = values["privacy-catalog"], values["trusted-proxies"], values["metrics-listen"]
+	s.SDKConfig = values["sdk-config"]
 	s.RequestsPerSecond = number("requests-per-second", 0, 100000)
 	s.SigninsPerMinute = number("signins-per-minute", 0, 100000)
 	s.IngestRate = number("ingest-rate", 0, 100000)

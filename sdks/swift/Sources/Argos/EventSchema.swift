@@ -9,7 +9,8 @@ enum EventSchema {
     ]
     private static let types = crashes.union([
         "error.exception", "error.handled", "log.entry", "session.start", "session.heartbeat", "session.end",
-        "lifecycle.foreground", "lifecycle.background", "navigation.screen", "network.request", "network.failure"
+        "lifecycle.foreground", "lifecycle.background", "navigation.screen", "network.request", "network.failure",
+        "trace.span", "flow.start", "flow.step", "flow.complete", "flow.abandon", "custom.event"
     ] + measures)
     private static let measures = ["startup", "render", "memory", "cpu"].map { "performance." + $0 }
     private static let crashes: Set<String> = [
@@ -43,6 +44,9 @@ enum EventSchema {
         }
         if type == "navigation.screen" { return text(payload["screen"], isName) }
         if crashes.contains(where: type.isExactly) { return crash(payload) }
+        if type == "trace.span" { return span(event, payload) }
+        if type.hasPrefix("flow.") { return flow(payload, type: String(type.dropFirst("flow.".count))) }
+        if type == "custom.event" { return text(payload["name"], isName) }
         if type.hasPrefix("network.") { return network(payload, answered: type == "network.request") }
         if type.hasPrefix("performance.") { return measure(payload) }
         return error(payload, handled: type == "error.handled")
@@ -58,6 +62,20 @@ enum EventSchema {
             && optional(payload["failure_category"], { nonEmpty($0) })
             && optional(payload["request_bytes"], isIndex)
             && optional(payload["response_bytes"], isIndex)
+    }
+
+    private static func span(_ event: JSONObject, _ payload: JSONObject) -> Bool {
+        event["trace_id"] != nil && event["span_id"] != nil && text(payload["name"], isName)
+            && number(payload["duration_ms"]) { $0 >= 0 }
+            && text(payload["status"]) { value in ["unset", "ok", "error"].contains(where: value.isExactly) }
+            && optional(payload["parent_span_id"], { text($0) { Formats.isTraceID($0, length: 16) } })
+    }
+
+    private static func flow(_ payload: JSONObject, type: String) -> Bool {
+        text(payload["instance_id"], Formats.isUUID) && text(payload["definition"], isName) && nonEmpty(payload["version"])
+            && optional(payload["step"], { text($0, isName) })
+            && optional(payload["abandon_kind"], { text($0) { value in ["explicit", "inferred"].contains(where: value.isExactly) } })
+            && (type != "step" || payload["step"] != nil) && (type != "abandon" || payload["abandon_kind"] != nil)
     }
 
     private static func measure(_ payload: JSONObject) -> Bool {

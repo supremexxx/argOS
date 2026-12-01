@@ -82,6 +82,19 @@ public data class ArgosConfiguration(
      * measured from Android 7.
      */
     val capturePerformance: Boolean = false,
+    /**
+     * Records the spans started with `startTrace` and `startSpan`. A new trace is
+     * kept with the probability [traceSampleRate], from 0 to 1.
+     */
+    val captureTraces: Boolean = false,
+    val traceSampleRate: Double = 1.0,
+    /** Records the flows started with `startFlow`. */
+    val captureFlows: Boolean = false,
+    /**
+     * Reads the configuration the server gives this project's SDKs, which can only
+     * switch modules off and lower limits.
+     */
+    val remoteConfiguration: Boolean = false,
 )
 
 /** The attribute names the protocol allows. */
@@ -117,5 +130,8 @@ public class ArgosConfigurationException(
 
         /** The network limit is not from one to six thousand a minute. */
         INVALID_NETWORK_LIMIT,
+
+        /** The trace sample rate is not a number from 0 to 1. */
+        INVALID_SAMPLE_RATE,
     }
 }

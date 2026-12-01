@@ -31,10 +31,10 @@ internal object VectorRunner {
 
     fun privacy(file: Fields) {
         val cases = cases(file)
-        assertTrue("every case is read", cases.size >= 200)
+        assertTrue("every case is read", cases.size >= 260)
         for (case in cases) {
             val name = case["name"] as String
-            assertTrue(name, case["family"] in listOf("error", "crash", "log", "session", "lifecycle", "navigation", "network", "performance"))
+            assertTrue(name, case["family"] in listOf("error", "crash", "log", "session", "lifecycle", "navigation", "network", "performance", "trace", "flow", "custom"))
             val catalog = PrivacyCatalog(
                 (case["catalog"] as Fields).entries.associate { (path, labels) ->
                     path as String to (labels as List<*>).map { it as String }
@@ -64,6 +64,85 @@ internal object VectorRunner {
             val path = case["path"] as String
             assertEquals(name, case["route"], Routes.match(templates, path))
             assertEquals(name, case["route"], Routes.match(templates.reversed(), path))
+        }
+    }
+
+    fun remoteConfiguration(file: Fields) {
+        val cases = cases(file)
+        assertTrue("every case is read", cases.size >= 45)
+        for (case in cases) {
+            val name = case["name"] as String
+            val want = case["want"] as Fields
+            val local = case["local"] as Fields
+            val read = RemoteConfiguration.read((case["text"] as String).toByteArray(Charsets.UTF_8), long(case["keptVersion"]).toInt())
+            assertEquals(name, want["accepted"], read != null)
+            val expected = case["effective"] as Fields?
+            if (read == null || expected == null) continue
+            assertEquals(name, want["version"], read.version.toDouble())
+            val modules = local["modules"] as Fields
+            val asked = RemoteConfiguration.modules.filter { modules[it] == true }.toSet()
+            val effective = EffectiveConfiguration(
+                asked, local["traceSampleRate"] as Double, long(local["networkEventsPerMinute"]).toInt(), read,
+            )
+            val on = expected["modules"] as Fields
+            assertEquals(name, RemoteConfiguration.modules.filter { on[it] == true }.toSet(), effective.modules)
+            assertEquals(name, expected["traceSampleRate"], effective.traceSampleRate)
+            assertEquals(name, expected["networkEventsPerMinute"], effective.networkEventsPerMinute.toDouble())
+        }
+    }
+
+    fun flows(file: Fields) {
+        val cases = cases(file)
+        assertTrue("every case is read", cases.size >= 13)
+        for (case in cases) {
+            val name = case["name"] as String
+            var state = FlowState()
+            for (step in (case["steps"] as List<*>).map { it as Fields }) {
+                val input = step["input"] as Fields
+                val kind = input["kind"] as String
+                val id = input["id"] as String? ?: ""
+                val machine = when (kind) {
+                    "start" -> FlowInput.Start(id, input["definition"] as String, input["version"] as String, input["sessionId"] as String?)
+                    "step" -> FlowInput.Step(id, input["step"] as String)
+                    "complete" -> FlowInput.Complete(id)
+                    "abandon" -> FlowInput.Abandon(id)
+                    "sessionEnd" -> FlowInput.SessionEnd(input["sessionId"] as String)
+                    "launch" -> FlowInput.Launch
+                    "shutdown" -> FlowInput.Shutdown
+                    else -> FlowInput.Withdraw
+                }
+                val result = FlowMachine.step(state, machine, long(input["now"]))
+                state = result.state
+                val events = result.events.map { event ->
+                    buildMap<String, Any> {
+                        put("event_type", event.type)
+                        event.sessionId?.let { put("session_id", it) }
+                        put("at", event.at.toDouble())
+                        put("payload", event.payload)
+                    }
+                }
+                assertEquals("$name at $kind", step["events"], events)
+                // Numbers are read back as the shared files give them.
+                assertEquals("$name at $kind", step["state"], Json.parseObject(Json.encode(state.toMap())))
+                assertEquals("$name at $kind", step["refused"] == true, result.refused)
+            }
+        }
+    }
+
+    fun traces(file: Fields) {
+        val cases = cases(file)
+        assertTrue("every case is read", cases.size >= 14)
+        for (case in cases) {
+            val name = case["name"] as String
+            when (case["kind"]) {
+                "sampling" -> assertEquals(
+                    name, case["sampled"], Tracing.isSampled(case["traceId"] as String, (case["rate"] as Double?) ?: Double.NaN),
+                )
+                else -> assertEquals(
+                    name, case["text"],
+                    Tracing.traceparent(case["traceId"] as String, case["spanId"] as String, case["sampled"] as Boolean),
+                )
+            }
         }
     }
 

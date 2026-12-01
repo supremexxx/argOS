@@ -21,6 +21,7 @@ import (
 	"github.com/supremexxx/argOS/core/internal/jobs"
 	"github.com/supremexxx/argOS/core/internal/platform"
 	"github.com/supremexxx/argOS/core/internal/privacy"
+	"github.com/supremexxx/argOS/core/internal/sdkconfig"
 	"github.com/supremexxx/argOS/core/internal/storage/processing"
 	"github.com/supremexxx/argOS/core/internal/storage/sqlstore"
 	"github.com/supremexxx/argOS/core/internal/storage/worker"
@@ -49,6 +50,7 @@ type Prepared struct {
 	mfaKey, cursorKey []byte
 	previousKeys      [][]byte
 	catalogs          map[platform.Project]privacy.Catalog
+	remote            map[platform.Project][]byte
 	proxies           transport.Proxies
 }
 
@@ -107,6 +109,15 @@ func Prepare(settings config.Settings, getenv func(string) string) (Prepared, er
 		}
 		if p.catalogs, err = privacy.Catalogs(data); err != nil {
 			return p, errors.New("invalid privacy catalog: expected known field paths, per lowercase project UUID, with at most 100 values of 128 bytes")
+		}
+	}
+	if settings.SDKConfig != "" {
+		data, err := os.ReadFile(settings.SDKConfig)
+		if err != nil {
+			return p, errors.New("sdk config unreadable")
+		}
+		if p.remote, err = sdkconfig.Parse(data); err != nil {
+			return p, errors.New("invalid sdk config: expected a document per lowercase project UUID, with a version and only modules switched off, a trace sample rate from 0 to 1 and from 1 to 6,000 network events a minute")
 		}
 	}
 	if _, err = transport.Origins(settings.IngestOrigins); err != nil {
@@ -246,7 +257,7 @@ func Serve(ctx context.Context, db *sql.DB, p Prepared, diagnostics io.Writer, r
 		}
 	}
 	if s.IngestListen != "" {
-		handler, err := IngestionHandler(db, IngestionOptions{Catalogs: p.catalogs, Origins: s.IngestOrigins, KeyRate: s.IngestRate, Observe: func(status string) {
+		handler, err := IngestionHandler(db, IngestionOptions{Catalogs: p.catalogs, Remote: p.remote, Origins: s.IngestOrigins, KeyRate: s.IngestRate, Observe: func(status string) {
 			metrics.Add("argos_ingested_events_total", 1, "status", status)
 		}})
 		if err != nil {

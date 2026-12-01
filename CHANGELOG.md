@@ -21,6 +21,8 @@ No version has been released.
 - Crash grouping by module build and offset when no name is known, and opt-in build identifiers in the privacy contract.
 - Opt-in network capture by route template and performance measures in the Swift and Android SDKs, with shared route vectors.
 - SDK queues drop measures before other events, and crashes and errors last.
+- Traces with W3C identifiers and consistent sampling, flows with inferred abandonment, and named events in the Swift and Android SDKs, with shared vectors.
+- Opt-in remote configuration that can only switch modules off and lower limits, read from a new ingestion route fed by a per-project file.
 - Draft dashboard for sign-in, incidents and triage.
 - Project roles, request limits, session replacement at sign-in, further organizations.
 - Credential rotation with overlap, secrets from files, MFA re-encryption, audit reading, project export and deletion.
