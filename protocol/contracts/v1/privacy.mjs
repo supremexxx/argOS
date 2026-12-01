@@ -1,3 +1,4 @@
+import { utf8Length } from "./formats.mjs";
 import { validateTelemetryEvent } from "./telemetry-envelope.mjs";
 
 // Only these paths may reach a sink. "checked" fields have a constrained type
@@ -54,7 +55,7 @@ export function createPrivacyPolicy(catalog = {}) {
   const allowed = new Map();
   for (const [path, values] of Object.entries(catalog)) {
     if (!Array.isArray(values) || values.length > 100 ||
-        !values.every(v => typeof v === "string" && Buffer.byteLength(v) <= 128)) {
+        !values.every(v => typeof v === "string" && utf8Length(v) <= 128)) {
       throw new TypeError("invalid_privacy_catalog");
     }
     allowed.set(path, new Set(values));
@@ -138,7 +139,7 @@ export function filterForPersistence(event, policy = defaults) {
         }
       }
     }
-    if (validateTelemetryEvent(clean).length || Buffer.byteLength(JSON.stringify(clean)) > limit) return null;
+    if (validateTelemetryEvent(clean).length || utf8Length(JSON.stringify(clean)) > limit) return null;
     return clean;
   } catch (error) {
     if (error instanceof InvalidEvent) return null;

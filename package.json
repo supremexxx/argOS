@@ -14,11 +14,15 @@
     "check": "node scripts/check-repository.mjs",
     "test:ingestion": "node --test tests/ingestion/server.test.mjs",
     "test:e2e": "node --test tests/e2e/pipeline.test.mjs",
-    "test:sdk": "node --test tests/sdk/javascript.test.mjs"
+    "test:sdk": "node --test tests/sdk/javascript.test.mjs tests/sdk/browser.test.mjs",
+    "build:sdk": "node sdks/javascript/build.mjs"
   },
   "dependencies": {
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

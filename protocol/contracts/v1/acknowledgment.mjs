@@ -1,14 +1,6 @@
-import Ajv2020 from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
-import schema from "../../schemas/v1/acknowledgment.schema.json" with { type: "json" };
-import { parseAckBytes } from "./wire-envelope.mjs";
+import { parseAckBytes } from "./json.mjs";
+import { validAckHeader, validAckId, validAckRow } from "./validators.mjs";
 
-const ajv = new Ajv2020({ ownProperties: true });
-addFormats(ajv);
-ajv.addSchema(schema);
-const validHeader = ajv.getSchema(schema.$id + "#/$defs/header");
-const validRow = ajv.getSchema(schema.$id + "#/$defs/result");
-const validId = ajv.getSchema(schema.$id + "#/$defs/id");
 export const deliveryDefaults = Object.freeze({
   timeoutMs: 15_000, flushMs: 30_000, retentionMs: 7 * 24 * 3600_000
 });
@@ -25,12 +17,12 @@ function retryAfterMs(header, now) {
 function indexedResults(bytes, envelopeId) {
   const byId = new Map();
   const ack = parseAckBytes(bytes);
-  if (!validHeader(ack) || ack.envelope_id !== envelopeId) return byId;
+  if (!validAckHeader(ack) || ack.envelope_id !== envelopeId) return byId;
   for (const row of ack.results) {
-    if (!validId(row?.event_id)) continue;
+    if (!validAckId(row?.event_id)) continue;
     const id = row.event_id;
     // Repeated IDs (even identical rows) cannot authorize a deletion.
-    byId.set(id, !byId.has(id) && validRow(row) ? row : null);
+    byId.set(id, !byId.has(id) && validAckRow(row) ? row : null);
   }
   return byId;
 }
@@ -54,12 +46,12 @@ function decision(status, row, singleton) {
 export function planDelivery({ envelopeId, entries }, { status, body, retryAfter } = {}, {
   attempt = 0, now = Date.now(), random = Math.random
 } = {}) {
-  if (!validId(envelopeId) || !Array.isArray(entries) || !entries.length || entries.length > 100 ||
+  if (!validAckId(envelopeId) || !Array.isArray(entries) || !entries.length || entries.length > 100 ||
       !Number.isSafeInteger(now) || !Number.isSafeInteger(attempt) || attempt < 0) throw new TypeError("invalid_snapshot");
   const seen = new Set();
   const repeated = new Set();
   for (const entry of entries) {
-    if (!validId(entry?.event_id) || !Number.isSafeInteger(entry.queuedAt)) throw new TypeError("invalid_snapshot");
+    if (!validAckId(entry?.event_id) || !Number.isSafeInteger(entry.queuedAt)) throw new TypeError("invalid_snapshot");
     if (seen.has(entry.event_id)) repeated.add(entry.event_id);
     seen.add(entry.event_id);
   }
