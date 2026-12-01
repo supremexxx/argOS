@@ -4,7 +4,7 @@ import js from "@eslint/js";
 import globals from "globals";
 
 export default [
-  { ignores: ["**/node_modules/**", "**/dist/**", "dashboard/**", "core/**"] },
+  { ignores: ["**/node_modules/**", "**/dist/**", "**/build/**", "dashboard/**", "core/**"] },
   js.configs.recommended,
   {
     files: ["**/*.mjs"],

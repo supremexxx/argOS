@@ -1,0 +1,18 @@
+package test.argos.sdk
+
+/** The states of the public SDK contract. */
+public enum class ArgosState { UNINITIALIZED, INITIALIZING, RUNNING, DEGRADED, DISABLED, STOPPED }
+
+public enum class ArgosSeverity { DEBUG, INFO, WARNING, ERROR, FATAL }
+
+/** Counters about the SDK itself. It never holds event content. */
+public data class ArgosStatus(
+    val state: ArgosState,
+    val consent: Boolean,
+    val pending: Int,
+    /** Lost events by reason. */
+    val losses: Map<String, Int>,
+    val storageFailures: Int,
+    /** The server refused the collection key; sending resumes with a new client. */
+    val suspended: Boolean,
+)

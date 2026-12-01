@@ -1,0 +1,148 @@
+package test.argos.sdk
+
+/** One filtered event waiting for delivery. [queuedAt] starts its retention. */
+internal data class PendingEvent(
+    val id: String,
+    val body: ByteArray,
+    val queuedAt: Long,
+    val attempt: Int = 0,
+    val nextAt: Long = queuedAt,
+) {
+    override fun equals(other: Any?): Boolean = other is PendingEvent && id == other.id && body.contentEquals(other.body) &&
+        queuedAt == other.queuedAt && attempt == other.attempt && nextAt == other.nextAt
+
+    override fun hashCode(): Int = id.hashCode()
+}
+
+internal sealed class QueueChange {
+    /** Removes an event; a code counts it as lost, if it was still there. */
+    data class Remove(val id: String, val lossCode: String? = null) : QueueChange()
+
+    /** A null attempt keeps the current one. */
+    data class Postpone(val id: String, val until: Long, val attempt: Int? = null) : QueueChange()
+}
+
+/**
+ * Where filtered events wait. Only the filter's output reaches [append]. The
+ * client calls these functions one at a time.
+ */
+internal interface EventQueue {
+    /** Prepares the storage. Further calls change nothing. */
+    fun open()
+
+    /** Releases the storage. [purge] still works afterwards. */
+    fun close()
+
+    /** False when the event cannot be held and was counted as lost. */
+    fun append(event: PendingEvent): Boolean
+
+    /** Events whose next attempt is due, oldest first. */
+    fun due(time: Long, limit: Int): List<PendingEvent>
+
+    fun find(ids: List<String>): List<PendingEvent>
+
+    /** Applies every change and its loss count, or none of them. */
+    fun apply(changes: List<QueueChange>)
+
+    /** Drops events queued at or before [time]. */
+    fun expire(time: Long)
+
+    /**
+     * Discards every event, opened or not. When it throws, events may remain and
+     * nothing may be delivered until a later purge succeeds.
+     */
+    fun purge()
+
+    val pending: Int
+    val losses: Map<String, Int>
+
+    companion object {
+        const val DEFAULT_BYTES = 10 * 1024 * 1024
+    }
+}
+
+/** Bounded queue held in memory; its content is lost with the process. */
+internal class MemoryEventQueue(private val maximumBytes: Int = EventQueue.DEFAULT_BYTES) : EventQueue {
+    private val events = ArrayList<PendingEvent>()
+    private val counts = LinkedHashMap<String, Int>()
+    private var bytes = 0
+
+    override val pending: Int get() = events.size
+    override val losses: Map<String, Int> get() = counts.toMap()
+
+    override fun open() {}
+    override fun close() {}
+
+    private fun lose(reason: String, number: Int = 1) {
+        counts[reason] = (counts[reason] ?: 0) + number
+    }
+
+    override fun append(event: PendingEvent): Boolean {
+        if (event.body.size > maximumBytes) {
+            lose("oversize")
+            return false
+        }
+        // The oldest events make room for new ones.
+        while (bytes + event.body.size > maximumBytes) {
+            bytes -= events.removeAt(0).body.size
+            lose("queue_full")
+        }
+        events.add(event)
+        bytes += event.body.size
+        return true
+    }
+
+    override fun due(time: Long, limit: Int): List<PendingEvent> =
+        events.asSequence().filter { it.nextAt <= time }.take(limit).toList()
+
+    override fun find(ids: List<String>): List<PendingEvent> {
+        val wanted = ids.toHashSet()
+        return events.filter { it.id in wanted }
+    }
+
+    override fun apply(changes: List<QueueChange>) {
+        for (change in changes) {
+            when (change) {
+                is QueueChange.Remove -> {
+                    val index = events.indexOfFirst { it.id == change.id }
+                    if (index < 0) continue
+                    bytes -= events.removeAt(index).body.size
+                    change.lossCode?.let { lose(it) }
+                }
+                is QueueChange.Postpone -> {
+                    val index = events.indexOfFirst { it.id == change.id }
+                    if (index < 0) continue
+                    val event = events[index]
+                    events[index] = event.copy(nextAt = change.until, attempt = change.attempt ?: event.attempt)
+                }
+            }
+        }
+    }
+
+    override fun expire(time: Long) {
+        val expired = events.filter { it.queuedAt <= time }
+        if (expired.isEmpty()) return
+        events.removeAll { it.queuedAt <= time }
+        bytes -= expired.sumOf { it.body.size }
+        lose("retention_expired", expired.size)
+    }
+
+    override fun purge() {
+        events.clear()
+        bytes = 0
+    }
+}
+
+/**
+ * Stands in when the persistent queue cannot be opened. Events are held in
+ * memory, and a withdrawal of consent still reaches what is on disk.
+ */
+internal class FallbackEventQueue(
+    private val persistent: EventQueue,
+    private val memory: MemoryEventQueue = MemoryEventQueue(),
+) : EventQueue by memory {
+    override fun purge() {
+        memory.purge()
+        persistent.purge()
+    }
+}

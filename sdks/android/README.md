@@ -1,0 +1,59 @@
+# argOS Android SDK (draft)
+
+Pre-release Kotlin code for Android 6 (API 23) and later. It runs from this repository only; no package is published, and the package name `test.argos.sdk` is provisional. It follows the [public SDK contract](../../protocol/contracts/v1/SDK.md) in part.
+
+```kotlin
+val argos = ArgosClient(
+    context,
+    ArgosConfiguration(
+        application = ArgosApplication(id = "example.test", release = "1.0", build = "1", environment = "production"),
+        catalog = mapOf(
+            "payload.type" to listOf("com.shop.CheckoutError"),
+            "payload.frames[].module" to listOf("com.shop.Checkout"),
+            "payload.frames[].function" to listOf("pay"),
+        ),
+        consent = true,
+        destination = ArgosDestination("https://argos.example.test", collectionKey),
+        captureUncaughtExceptions = true,
+    ),
+)
+argos.start()
+
+try { pay() } catch (error: Exception) { argos.captureError(error) }
+argos.captureLog(ArgosSeverity.WARNING, "never stored as written")
+argos.flush()
+```
+
+Create one client for the process, for example in `Application.onCreate`.
+
+## Behavior
+
+- **Consent** is off unless `consent = true` is given. Without it, errors are not read. `setConsent(false)` stops capture and deletes what is waiting, including what an earlier run left on disk.
+- **Privacy**: events are filtered before they are queued. Messages are never kept. Labels survive only when listed in `catalog`, here and in the server's [catalog](../../protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration); the application and SDK identity and the category `app` are listed automatically. Never fill the catalog from user data.
+- **Errors**: `captureError` records the class name and the stack: for each frame the declaring class (`module`), method, file and line, up to 256 frames. Up to eight causes are kept, with 32 frames each. A path holds at most 100 listed values. Names obfuscated by R8 cannot be listed or symbolicated yet.
+- **Uncaught exceptions**: with `captureUncaughtExceptions`, the report of an exception that no thread catches is saved, then the previous handler runs and a later run sends it. Native crashes and ANRs are not captured.
+- **Queue**: with a destination, a SQLite database in the no-backup directory, one for each server, application and environment, at most 10 MiB and seven days. The oldest events are dropped first and losses are counted in `status()`. If it cannot be opened, events are held in memory until a new client is created. Without a destination, the queue lives in memory. Processes of one application share the queue, so an event can then be sent twice and reported as a duplicate.
+- **Delivery**: HTTPS only, without following redirects, every 30 seconds or on `flush()`, GZIP above 1 KiB, on a thread of the SDK. `flush()` returns a `Future`; do not wait for it on the main thread.
+- **Private certificate authority**: pass its DER certificate in `trustedCertificates`. Only the supplied authorities are then trusted for the endpoint.
+- **Calls** are safe from any thread and do not throw once the client is created. Creating it throws `ArgosConfigurationException` on an invalid configuration or when another client already uses the same queue. `start`, captures and `setConsent` use the disk on the calling thread.
+- The library declares the `INTERNET` permission. Its only runtime dependency is the Kotlin standard library.
+
+## Not implemented
+
+Breadcrumbs, sessions, traces, flows, metrics, performance and network capture, native crash and ANR capture, sampling, remote configuration, delivery tied to the application life cycle, a Java-friendly builder, R8 rules and mapping upload, measurements and packaging. The filter handles the `error` and `log` families and refuses the others.
+
+## Build and tests
+
+Needed: a JDK 17 or later (the one bundled with Android Studio works) in `JAVA_HOME`, the Android SDK in `ANDROID_HOME` with the platform 37 and build-tools 36.0.0. The build never installs SDK packages. Dependencies have exact versions and recorded checksums in `gradle/verification-metadata.xml`, written on macOS: another system needs its own entry for the resource compiler (`aapt2`).
+
+From the repository root:
+
+- `npm run test:android` runs the tests on this machine, including the [shared vectors](../../protocol/fixtures/v1/sdk), and the Android lint.
+- `./gradlew :argos:connectedDebugAndroidTest` in this directory runs the device tests on a booted emulator. On Android 6 that task never ends while collecting outputs; use `./gradlew :argos:assembleDebugAndroidTest`, install `argos/build/outputs/apk/androidTest/debug/argos-debug-androidTest.apk` with `adb install -r -t`, then `adb shell am instrument -w test.argos.sdk.test/androidx.test.runner.AndroidJUnitRunner`.
+- `npm run test:android-e2e` drives the Test Lab application on an emulator against the real server on SQLite and PostgreSQL: server down, lost answer, rate limit, revoked key, untrusted certificate, uncaught exception, withdrawn consent, redirect, and reading the incidents. It **crashes the application on purpose**. It needs Go, OpenSSL and the PostgreSQL server tools; `ARGOS_ANDROID_SERIAL` names one of several emulators.
+
+Verified on emulators running Android 6 (API 23) and Android 16 (API 36), both arm64. The library compiles against Android 17, which no emulator test ran on. Physical devices and other versions are not verified, and no CI job runs these tests.
+
+## Test Lab
+
+[`testlab`](testlab) is an application that provokes failures on purpose; it must never ship to users. Its buttons work without settings; the end-to-end test configures it through intent extras.

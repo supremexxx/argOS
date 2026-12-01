@@ -25,12 +25,14 @@ test("no filtered expectation carries a private marker", () => {
   }
 });
 
-// The Swift tests require their client to produce this exact event.
-test("the reference accepts the event captured by the Swift SDK", async () => {
-  const event = JSON.parse(await readFile(new URL("swift-log.json", vectorsDirectory), "utf8"));
-  const policy = createPrivacyPolicy({
-    ...Object.fromEntries(Object.entries(event.application).map(([key, value]) => ["application." + key, [value]])),
-    "sdk.name": [event.sdk.name], "sdk.version": [event.sdk.version], "payload.category": ["app"]
+// The tests of each SDK require its client to produce this exact event.
+for (const [sdk, file] of [["Swift", "swift-log.json"], ["Kotlin", "kotlin-log.json"]]) {
+  test("the reference accepts the event captured by the " + sdk + " SDK", async () => {
+    const event = JSON.parse(await readFile(new URL(file, vectorsDirectory), "utf8"));
+    const policy = createPrivacyPolicy({
+      ...Object.fromEntries(Object.entries(event.application).map(([key, value]) => ["application." + key, [value]])),
+      "sdk.name": [event.sdk.name], "sdk.version": [event.sdk.version], "payload.category": ["app"]
+    });
+    assert.deepEqual(filterForPersistence(event, policy), event);
   });
-  assert.deepEqual(filterForPersistence(event, policy), event);
-});
+}

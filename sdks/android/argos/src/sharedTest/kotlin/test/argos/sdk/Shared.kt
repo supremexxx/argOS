@@ -1,0 +1,150 @@
+package test.argos.sdk
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+
+internal const val CANARY = "SYNTHETIC_PRIVATE_CANARY"
+
+internal val application = ArgosApplication(id = "example.test", release = "1.0", build = "1", environment = "test")
+
+internal fun queued(number: Int, bytes: Int = 4, at: Long = 1000): PendingEvent = PendingEvent(
+    "00000000-0000-4000-8000-" + number.toString().padStart(12, '0'),
+    ByteArray(bytes) { ('0' + number % 10).code.toByte() },
+    at,
+)
+
+/** A parsed vector file: objects as maps, numbers as doubles. */
+internal typealias Fields = Map<*, *>
+
+/**
+ * Runs the shared vectors. The host tests read them with the SDK's own reader;
+ * the device tests read them with `org.json`, so that the expectations do not
+ * depend on the reader under test.
+ */
+internal object VectorRunner {
+    private fun cases(file: Fields): List<Fields> = (file["cases"] as List<*>).map { it as Fields }
+
+    fun privacy(file: Fields) {
+        val cases = cases(file)
+        assertTrue("every case is read", cases.size >= 80)
+        for (case in cases) {
+            val name = case["name"] as String
+            assertTrue(name, case["family"] in listOf("error", "log"))
+            val catalog = PrivacyCatalog(
+                (case["catalog"] as Fields).entries.associate { (path, labels) ->
+                    path as String to (labels as List<*>).map { it as String }
+                },
+            )
+            val clean = PrivacyFilter.filter(case["event"], catalog)
+            val expected = case["expected"]
+            if (expected == null) {
+                assertNull(name, clean)
+                continue
+            }
+            assertEquals(name, expected, clean)
+            val written = Json.encode(clean)
+            assertFalse(name, String(written, Charsets.UTF_8).contains(CANARY))
+            // Filtering is stable, and what is written reads back unchanged.
+            assertEquals(name, expected, PrivacyFilter.filter(clean, catalog))
+            assertEquals(name, expected, Json.parse(written)?.value)
+        }
+    }
+
+    fun delivery(file: Fields) {
+        val cases = cases(file)
+        assertTrue("every case is read", cases.size >= 100)
+        for (case in cases) {
+            val name = case["name"] as String
+            val snapshot = case["snapshot"] as Fields
+            val request = Delivery.Snapshot(
+                snapshot["envelopeId"] as String,
+                (snapshot["entries"] as List<*>).map { it as Fields }
+                    .map { Delivery.Entry(it["event_id"] as String, long(it["queuedAt"])) },
+            )
+            val response = (case["response"] as Fields?)?.let {
+                val body = (it["body"] as String? ?: "") + " ".repeat((it["pad"] as Double? ?: 0.0).toInt())
+                Delivery.Response(long(it["status"]).toInt(), body.toByteArray(Charsets.UTF_8), it["retryAfter"] as String?)
+            }
+            val run = {
+                Delivery.plan(
+                    request, response, long(case["attempt"]).toInt(), long(case["now"]), case["random"] as Double,
+                )
+            }
+            val error = case["error"] as String?
+            if (error != null) {
+                try {
+                    run()
+                    fail("$name: expected $error")
+                } catch (failure: Delivery.Failure) {
+                    assertEquals(name, error, failure.code)
+                }
+                continue
+            }
+            val expected = case["expected"] as Fields
+            val decisions = (expected["decisions"] as List<*>).map { it as Fields }.map { decision ->
+                Delivery.Decision(
+                    decision["event_id"] as String,
+                    Delivery.Action.values().single { it.code == decision["action"] },
+                    decision["code"] as String?,
+                    decision["retryAt"]?.let(::long),
+                    decision["expiresAt"]?.let(::long),
+                )
+            }
+            val batches = (expected["batches"] as List<*>).map { batch -> (batch as List<*>).map { it as String } }
+            assertEquals(name, Delivery.Plan(decisions, batches), run())
+        }
+    }
+
+    private fun long(value: Any?): Long = (value as Double).toLong()
+}
+
+/** What every queue must do. The memory and SQLite queues both run it. */
+internal object QueueContract {
+    private fun assertEvents(expected: List<PendingEvent>, actual: List<PendingEvent>) = assertEquals(expected, actual)
+
+    fun dropsTheOldestEventsAndCountsLosses(queue: EventQueue) {
+        // The queue holds at most ten bytes.
+        for (number in 1..3) assertTrue(queue.append(queued(number)))
+        assertEvents(listOf(queued(2), queued(3)), queue.due(1000, 10))
+        assertFalse(queue.append(queued(4, bytes = 11)))
+        assertEquals(mapOf("queue_full" to 1, "oversize" to 1), queue.losses)
+        queue.purge()
+        assertEquals(0, queue.pending)
+        assertEquals(mapOf("queue_full" to 1, "oversize" to 1), queue.losses)
+        assertTrue(queue.append(queued(5, bytes = 10)))
+    }
+
+    fun appliesChangesAndCountsEachLossOnce(queue: EventQueue) {
+        for (number in 1..4) queue.append(queued(number))
+        val changes = listOf(
+            QueueChange.Remove(queued(1).id),
+            QueueChange.Remove(queued(2).id, "invalid_event"),
+            QueueChange.Postpone(queued(3).id, 5000, 2),
+            QueueChange.Postpone(queued(4).id, 9000),
+        )
+        queue.apply(changes)
+        queue.apply(changes)
+        assertEquals(2, queue.pending)
+        assertEquals(mapOf("invalid_event" to 1), queue.losses)
+        assertEquals(emptyList<PendingEvent>(), queue.due(4999, 10))
+        val due = queue.due(5000, 10).single()
+        assertEquals(queued(3).id to 2, due.id to due.attempt)
+        val found = queue.find(listOf(queued(4).id, queued(1).id)).single()
+        assertEquals(listOf<Any>(queued(4).id, 0, 9000L), listOf<Any>(found.id, found.attempt, found.nextAt))
+        assertArrayEquals(queued(4).body, found.body)
+        assertNotNull(found)
+    }
+
+    fun limitsAndExpires(queue: EventQueue) {
+        for (number in 1..5) queue.append(queued(number, at = number.toLong()))
+        assertEquals(listOf(1L, 2L), queue.due(10, 2).map { it.queuedAt })
+        queue.expire(3)
+        assertEquals(2, queue.pending)
+        assertEquals(mapOf("retention_expired" to 3), queue.losses)
+    }
+}
