@@ -14,6 +14,7 @@ import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { startIngestion } from "../../ingestion/server.mjs";
+import { createNodeClient } from "../../sdks/javascript/node.mjs";
 import envelope from "../../protocol/fixtures/v1/valid-error-envelope.json" with { type: "json" };
 
 const core = fileURLToPath(new URL("../../core/", import.meta.url));
@@ -119,14 +120,18 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   const count = async sql => Number((await query(sql))[0].n);
 
   const cert = join(dir, "cert.pem"), tlsKey = join(dir, "key.pem");
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", tlsKey, "-out", cert, "-subj", "/CN=localhost", "-days", "1"], { stdio: "ignore" });
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", tlsKey, "-out", cert, "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1", "-days", "1"], { stdio: "ignore" });
 
   const errorEvent = ([type, name]) => ({ event_type: "error.exception", payload: { type, message: "synthetic private message", handled: false, causes: [], frames: [{ function: name, file: "app.js", line: 1 }] } });
   const crashEvent = ([, name], address) => ({ event_type: "crash.fatal", payload: { category: "fatal", source: "test_lab", confidence: "high", threads: [{ id: "main", frames: [{ function: name, address }] }] } });
 
-  async function ingest(privacyCatalogPath, bodies) {
+  async function restartIngestion(privacyCatalogPath) {
     if (ingestion) await new Promise(resolve => ingestion.close(resolve));
     ingestion = await startIngestion({ engine, sqlitePath, connectionString, certPath: cert, keyPath: tlsKey, privacyCatalogPath, port: 0 });
+  }
+
+  async function ingest(privacyCatalogPath, bodies) {
+    await restartIngestion(privacyCatalogPath);
     const events = bodies.map(body => ({ ...envelope.events[0], ...body, event_id: randomUUID() }));
     const reply = await https(ingestion.address().port, "POST", "/api/ingest/v1/envelopes", collectionKey, { ...envelope, events });
     assert.equal(reply.status, 200);
@@ -172,6 +177,23 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   assert.equal(again, crashed);
   assert.equal(new Set([crashed, unlisted, otherUnlisted, incident]).size, 4);
   assert.equal(await count("SELECT COUNT(*) AS n FROM issues"), 6);
+
+  // The SDK reports a real exception through the same pipeline.
+  await writeFile(catalog, JSON.stringify({ [project]: { "payload.type": ["SdkError"], "payload.frames[].function": ["reportFromSdk"] } }));
+  await restartIngestion(catalog);
+  const sdk = createNodeClient({
+    endpoint: `https://127.0.0.1:${ingestion.address().port}`, key: collectionKey, ca: await readFile(cert), queuePath: join(dir, "sdk-queue.json"), consent: true, flushIntervalMs: 0,
+    application: { id: "example.test", release: "1.0", build: "1", platform: "node", environment: "test" },
+    catalog: { "payload.type": ["SdkError"], "payload.frames[].function": ["reportFromSdk"] }
+  });
+  function reportFromSdk() { return Object.assign(new Error("synthetic private message"), { name: "SdkError" }); }
+  const reported = sdk.captureException(reportFromSdk());
+  assert.deepEqual((await sdk.shutdown()).pending, 0);
+  await processJobs(10, "all");
+  const [stored] = await query("SELECT body FROM event_payloads WHERE project_id=$1 AND event_id=$2", [project, reported]);
+  assert.equal(JSON.parse(stored.body).payload.frames[0].function, "reportFromSdk");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM issues"), 7);
+  assert.ok(await issueOf(reported));
 
   const port = await freePort();
   const management = start("argos-management", [...database, "-listen", `127.0.0.1:${port}`, "-tls-cert", cert, "-tls-key", tlsKey], env);
