@@ -41,7 +41,7 @@ const argos = createBrowserClient({
 });
 ```
 
-- **Same origin only.** The ingestion server allows no cross-origin request. The page and `/api/ingest/v1/envelopes` must share an origin, for example through a reverse proxy, which is what `endpoint` defaults to.
+- **Origin.** `endpoint` defaults to the page's own origin. For a server on another origin, pass `endpoint` and list the page's origin in the server's `ARGOS_INGEST_ORIGINS`; other cross-origin pages are refused.
 - The queue uses `localStorage`, one key per report, limited to 2 MiB. Tabs do not overwrite each other, and a later page adopts what is still queued; the same report can then be sent twice and the server reports a duplicate. Loss counts are approximate across tabs. Without usable storage the queue lives in memory.
 - `captureUncaught` listens for `error` and `unhandledrejection`. Reports are sent by a later flush; nothing is sent while the page closes.
 - The collection key is visible to anyone using the page. It can only send events.
