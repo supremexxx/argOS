@@ -21,7 +21,7 @@ Security, testing and documentation are transversal. No dates or performance gua
 
 ## LOT-04 progress
 
-SDK-017 has started with a Node draft of the [JavaScript SDK](sdks/javascript/README.md): consent, pre-persistence filtering, a bounded file queue, per-event delivery decisions and fatal error capture, exercised through the ingestion server and worker. A browser bundle with precompiled validators, a Web Storage queue and same-origin delivery is checked in Chromium. Cross-origin delivery is opt-in through an exact origin list on the ingestion server. Packaging, other browsers, other collectors and measurements remain open, as do the Android and Apple SDKs that the design orders first.
+SDK-017 has started with a Node draft of the [JavaScript SDK](sdks/javascript/README.md): consent, pre-persistence filtering, a bounded file queue, per-event delivery decisions and fatal error capture, exercised through the ingestion server and worker. A browser bundle with precompiled validators, a Web Storage queue and same-origin delivery is checked in Chromium. Cross-origin delivery is opt-in through an exact origin list on the ingestion server. Log capture and bounded breadcrumbs are included. Packaging, other browsers, other collectors and measurements remain open, as do the Android and Apple SDKs that the design orders first.
 
 ## LOT-01 progress
 

@@ -78,6 +78,31 @@ test("only consented, filtered reports reach the disk", async t => {
   assert.ok(!(await readFile(path, "utf8")).includes(id));
 });
 
+test("logs and listed breadcrumbs are captured within their limits", async () => {
+  const storage = memoryStorage();
+  const target = server();
+  const names = Array.from({ length: 100 }, (_, index) => "step" + index);
+  const { client } = setup({ storage, send: target.send, catalog: { "breadcrumbs[].name": names, "payload.category": ["checkout"] } });
+  assert.equal(client.addBreadcrumb(secret), false);
+  for (const name of [...names, "step0"]) assert.equal(client.addBreadcrumb(name), true);
+  assert.equal(client.captureLog("verbose", "x"), null);
+  assert.ok(client.captureLog("warning", secret, { category: "checkout" }));
+  assert.ok(client.captureLog("info", "x", { category: secret }));
+  assert.ok(client.captureLog("info", "x"));
+  client.captureException(new Error("x"));
+  const events = storage.load().entries.map(entry => entry.event);
+  assert.ok(!JSON.stringify(events).includes(secret));
+  assert.deepEqual(events.slice(0, 3).map(event => [event.event_type, event.severity, event.payload.category]), [["log.entry", "warning", "checkout"], ["log.entry", "info", "[redacted]"], ["log.entry", "info", "app"]]);
+  const crumbs = events[3].breadcrumbs.map(crumb => crumb.name);
+  assert.deepEqual([crumbs.length, crumbs[0], crumbs.at(-1)], [100, "step1", "step0"]);
+  assert.equal((await client.flush()).pending, 0);
+  client.setConsent(false);
+  assert.equal(client.addBreadcrumb("step1"), false);
+  client.setConsent(true);
+  client.captureLog("info", "x");
+  assert.equal(storage.load().entries[0].event.breadcrumbs, undefined);
+});
+
 test("capture accepts any thrown value and survives failing storage", () => {
   const { client } = setup({ send: server().send, storage: { load: () => null, save: () => { throw new Error("disk full"); } } });
   const loop = new Error("loop");

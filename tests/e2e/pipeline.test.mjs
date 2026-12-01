@@ -188,8 +188,10 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   });
   function reportFromSdk() { return Object.assign(new Error("synthetic private message"), { name: "SdkError" }); }
   const reported = sdk.captureException(reportFromSdk());
+  assert.ok(sdk.captureLog("warning", "synthetic private message"));
   assert.deepEqual((await sdk.shutdown()).pending, 0);
-  await processJobs(10, "all");
+  await processJobs(11, "all");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM logs WHERE severity='warning'"), 1);
   const [stored] = await query("SELECT body FROM event_payloads WHERE project_id=$1 AND event_id=$2", [project, reported]);
   assert.equal(JSON.parse(stored.body).payload.frames[0].function, "reportFromSdk");
   assert.equal(await count("SELECT COUNT(*) AS n FROM issues"), 7);

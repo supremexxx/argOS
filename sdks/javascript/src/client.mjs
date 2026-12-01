@@ -2,12 +2,15 @@
 // adapters supply storage and transport. Capture never throws into the host.
 import { deliveryDefaults, planDelivery } from "../../../protocol/contracts/v1/acknowledgment.mjs";
 import { createPrivacyPolicy, filterForPersistence } from "../../../protocol/contracts/v1/privacy.mjs";
-import { errorEvent, SDK } from "./events.mjs";
+import { errorEvent, logEvent, SDK } from "./events.mjs";
 import { memoryStorage, openQueue } from "./queue.mjs";
 
 const BATCH_EVENTS = 100;
 const BATCH_BYTES = 4.5 * 1024 * 1024;
 const REQUESTS_PER_FLUSH = 20;
+const BREADCRUMBS = 100;
+const SEVERITIES = new Set(["debug", "info", "warning", "error", "fatal"]);
+const DEFAULT_CATEGORY = "app";
 
 export function createClient({
   send, application, catalog = {}, consent = false, storage = memoryStorage(), root,
@@ -19,7 +22,7 @@ export function createClient({
   }
   // The application and SDK identity are constants of this build.
   const vocabulary = { ...catalog };
-  for (const [path, value] of [...Object.entries(application).map(([key, value]) => ["application." + key, value]), ["sdk.name", SDK.name], ["sdk.version", SDK.version]]) {
+  for (const [path, value] of [...Object.entries(application).map(([key, value]) => ["application." + key, value]), ["sdk.name", SDK.name], ["sdk.version", SDK.version], ["payload.category", DEFAULT_CATEGORY]]) {
     vocabulary[path] = [...new Set([...(vocabulary[path] ?? []), value])];
   }
   const policy = createPrivacyPolicy(vocabulary);
@@ -29,13 +32,29 @@ export function createClient({
   let stopped = false;
   let flushing;
 
-  function captureException(error, { handled = true } = {}) {
+  const breadcrumbs = [];
+
+  function record(build) {
     if (!allowed || stopped) return null;
     try {
       const time = now();
-      const clean = filterForPersistence(errorEvent(error, { handled, application, root, id: crypto.randomUUID(), time }), policy);
+      const event = build({ application, id: crypto.randomUUID(), time });
+      if (breadcrumbs.length) event.breadcrumbs = breadcrumbs.map(crumb => ({ ...crumb }));
+      const clean = filterForPersistence(event, policy);
       return clean && queue.push(clean, time) ? clean.event_id : null;
     } catch { return null; }
+  }
+
+  const captureException = (error, { handled = true } = {}) => record(context => errorEvent(error, { ...context, handled, root }));
+  const captureLog = (severity, message, { category = DEFAULT_CATEGORY } = {}) =>
+    SEVERITIES.has(severity) ? record(context => logEvent(severity, message, { ...context, category })) : null;
+
+  // Only listed names are kept, in memory, and join the reports captured later.
+  function addBreadcrumb(name) {
+    if (!allowed || stopped || typeof name !== "string" || !policy.allows("breadcrumbs[].name", name)) return false;
+    breadcrumbs.push({ name });
+    if (breadcrumbs.length > BREADCRUMBS) breadcrumbs.shift();
+    return true;
   }
 
   async function deliver() {
@@ -87,11 +106,14 @@ export function createClient({
   timer?.unref?.();
 
   return Object.freeze({
-    captureException, flush, status,
+    captureException, captureLog, addBreadcrumb, flush, status,
     // Withdrawing consent stops collection and discards what is still local.
     setConsent(value) {
       allowed = value === true;
-      if (!allowed) queue.purge();
+      if (!allowed) {
+        breadcrumbs.length = 0;
+        queue.purge();
+      }
     },
     async shutdown() {
       if (timer) clearInterval(timer);
