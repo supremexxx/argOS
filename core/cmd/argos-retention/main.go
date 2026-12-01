@@ -116,6 +116,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 			total.Events += purged.Events
 			total.Jobs += purged.Jobs
 			total.Receipts += purged.Receipts
+			total.Samples += purged.Samples
+			total.Windows += purged.Windows
 		}
 		if err = json.NewEncoder(output).Encode(total); err != nil {
 			return errors.New("retention output failed")

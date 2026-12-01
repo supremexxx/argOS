@@ -66,7 +66,7 @@ func TestRetentionCommand(t *testing.T) {
 	if err = run(ctx, args(project), noEnv, &out, 42); err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(out.String()) != `{"events":1,"jobs":1,"receipts":1}` {
+	if strings.TrimSpace(out.String()) != `{"events":1,"jobs":1,"receipts":1,"metric_samples":0,"metric_windows":0}` {
 		t.Fatal("summary", out.String())
 	}
 }

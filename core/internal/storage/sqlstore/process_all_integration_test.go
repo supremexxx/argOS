@@ -34,7 +34,7 @@ func TestSingleWorkerProcessesSupportedTypes(t *testing.T) {
 			span := build("any-span", "trace.span", `"trace_id":"0123456789abcdef0123456789abcdef","span_id":"0123456789abcdef","payload":{"name":"operation","duration_ms":1,"status":"ok"}`)
 			failure := build("any-error", "error.exception", `"payload":{"type":"ExampleError","message":"filtered","handled":false,"frames":[],"causes":[]}`)
 			crash := build("any-crash", "crash.fatal", `"payload":{"category":"fatal","threads":[{"frames":[{"function":"submitOrder"}]}]}`)
-			session := build("any-session", "session.start", `"payload":{"state":"started"}`)
+			session := build("any-session", "future.event", `"payload":{"state":"started"}`)
 			for _, e := range []privacy.Canonical{log, span, failure, crash, session} {
 				if _, err = events.StoreAndEnqueue(ctx, project("alpha"), e); err != nil {
 					t.Fatal(err)
@@ -74,6 +74,10 @@ func TestSingleWorkerProcessesSupportedTypes(t *testing.T) {
 			}
 			if m.number("SELECT COUNT(*) FROM events WHERE processed_at IS NOT NULL") != 4 {
 				t.Fatal("processing marks")
+			}
+			// Four counted events and one span duration, at three resolutions.
+			if m.number("SELECT COUNT(*) FROM metric_samples") != 5 || m.number("SELECT SUM(population) FROM metric_rollups WHERE window_us=$1", sqlstore.Day) != 5 || m.number("SELECT COUNT(*) FROM metric_rollups WHERE minimum IS NULL OR maximum IS NULL") != 0 {
+				t.Fatal("aggregates")
 			}
 		})
 	}

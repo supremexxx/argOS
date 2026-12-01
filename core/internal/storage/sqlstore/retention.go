@@ -30,11 +30,21 @@ func (p RetentionPolicy) Validate() error {
 	return nil
 }
 
+// Aggregates keep their own durations, proposed by the design baseline.
+const (
+	sampleRetention = 7 * day
+	minuteRetention = 30 * day
+	hourRetention   = 180 * day
+	dayRetention    = 730 * day
+)
+
 // Purged counts the rows removed by one retention batch.
 type Purged struct {
 	Events   int64 `json:"events"`
 	Jobs     int64 `json:"jobs"`
 	Receipts int64 `json:"receipts"`
+	Samples  int64 `json:"metric_samples"`
+	Windows  int64 `json:"metric_windows"`
 }
 
 // Retention removes expired raw detail, one project at a time.
@@ -51,8 +61,9 @@ func NewRetention(db *sql.DB, clock platform.Clock) (*Retention, error) {
 }
 
 // Purge removes one bounded batch of expired events, then the finished jobs and
-// receipts that are no longer needed, with an audit entry, in one transaction.
-// Events with an unfinished job are kept whatever their age.
+// receipts that are no longer needed and the expired aggregates, with an audit
+// entry, in one transaction. Events with an unfinished job are kept whatever
+// their age.
 func (r *Retention) Purge(ctx context.Context, project platform.Project, actor string, policy RetentionPolicy, limit int) (Purged, error) {
 	var empty, out Purged
 	if err := policy.Validate(); err != nil {
@@ -84,6 +95,10 @@ func (r *Retention) Purge(ctx context.Context, project platform.Project, actor s
 		return empty, err
 	}
 	out.Receipts, err = purgeReceipts(ctx, tx, project, now.UnixMicro(), limit)
+	if err != nil {
+		return empty, err
+	}
+	out.Samples, out.Windows, err = purgeAggregates(ctx, tx, project, now, limit)
 	if err != nil {
 		return empty, err
 	}
@@ -161,4 +176,31 @@ func purgeReceipts(ctx context.Context, db executor, project platform.Project, n
  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.project_id=r.project_id AND e.event_id=r.event_id)
  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.project_id=r.project_id AND j.job_id=r.event_id)
  ORDER BY expires_at,event_id LIMIT $3)`, project, now, limit)
+}
+
+func purgeAggregates(ctx context.Context, db executor, project platform.Project, now time.Time, limit int) (samples, windows int64, err error) {
+	samples, err = affected(ctx, db, `DELETE FROM metric_samples WHERE project_id=$1 AND (series_id,sample_key) IN
+ (SELECT series_id,sample_key FROM metric_samples WHERE project_id=$1 AND observed_at<$2 ORDER BY observed_at LIMIT $3)`, project, now.Add(-sampleRetention).UnixMicro(), limit)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, resolution := range []struct {
+		window int64
+		age    time.Duration
+	}{{Minute, minuteRetention}, {Hour, hourRetention}, {Day, dayRetention}} {
+		// Histogram bins are removed with their window.
+		n, err := affected(ctx, db, `DELETE FROM metric_rollups WHERE project_id=$1 AND (series_id,window_us,window_start) IN
+ (SELECT series_id,window_us,window_start FROM metric_rollups WHERE project_id=$1 AND window_us=$2 AND window_start<$3 ORDER BY window_start LIMIT $4)`, project, resolution.window, now.Add(-resolution.age).UnixMicro(), limit)
+		if err != nil {
+			return 0, 0, err
+		}
+		windows += n
+	}
+	if samples == 0 && windows == 0 {
+		return 0, 0, nil
+	}
+	_, err = affected(ctx, db, `DELETE FROM metric_series WHERE project_id=$1
+ AND NOT EXISTS (SELECT 1 FROM metric_samples s WHERE s.project_id=metric_series.project_id AND s.series_id=metric_series.series_id)
+ AND NOT EXISTS (SELECT 1 FROM metric_rollups r WHERE r.project_id=metric_series.project_id AND r.series_id=metric_series.series_id)`, project)
+	return samples, windows, err
 }
