@@ -23,6 +23,8 @@ type Store struct {
 	db         *sql.DB
 	clock      platform.Clock
 	signingKey []byte
+	// previousKeys still verify cursors issued before a key change.
+	previousKeys [][]byte
 }
 
 func New(db *sql.DB, clock platform.Clock, key []byte) (*Store, error) {
@@ -177,10 +179,31 @@ type position struct {
 
 var encoding = base64.RawURLEncoding
 
-func (s *Store) mac(data []byte) []byte {
-	h := hmac.New(sha256.New, s.signingKey)
+func sign(key, data []byte) []byte {
+	h := hmac.New(sha256.New, key)
 	h.Write(data)
 	return h.Sum(nil)
+}
+func (s *Store) mac(data []byte) []byte { return sign(s.signingKey, data) }
+
+// AcceptPreviousKeys lets cursors signed with replaced keys be read. New cursors
+// use only the current key.
+func (s *Store) AcceptPreviousKeys(keys ...[]byte) error {
+	for _, key := range keys {
+		if len(key) < 32 {
+			return platform.Validation
+		}
+		s.previousKeys = append(s.previousKeys, append([]byte(nil), key...))
+	}
+	return nil
+}
+
+func (s *Store) signed(data, signature []byte) bool {
+	valid := hmac.Equal(s.mac(data), signature)
+	for _, key := range s.previousKeys {
+		valid = hmac.Equal(sign(key, data), signature) || valid
+	}
+	return valid
 }
 func (s *Store) cursor(p position) string {
 	data, _ := json.Marshal(p)
@@ -194,7 +217,7 @@ func (s *Store) position(q events.Query) (position, error) {
 	a, b, ok := strings.Cut(q.Cursor, ".")
 	data, err := encoding.Strict().DecodeString(a)
 	sig, e := encoding.Strict().DecodeString(b)
-	if !ok || err != nil || e != nil || !hmac.Equal(s.mac(data), sig) || json.Unmarshal(data, &p) != nil || p.Project != q.Project || p.Kind != q.Kind || p.ID == "" {
+	if !ok || err != nil || e != nil || !s.signed(data, sig) || json.Unmarshal(data, &p) != nil || p.Project != q.Project || p.Kind != q.Kind || p.ID == "" {
 		return position{}, platform.Validation
 	}
 	return p, nil

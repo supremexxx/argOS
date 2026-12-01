@@ -52,6 +52,9 @@ func (a *TokenAdmin) Rotate(ctx context.Context, project platform.Project, id, k
 		return empty, dbError(ctx, err)
 	}
 	defer tx.Rollback()
+	if err = a.guard.check(ctx, tx); err != nil {
+		return empty, err
+	}
 	n, err := affected(ctx, tx, `UPDATE credentials SET expires_at=expires_at WHERE project_id=$1 AND credential_id=$2 AND kind=$3 AND revoked_at IS NULL AND expires_at>$4`, project, id, kind, now.UnixMicro())
 	if err != nil {
 		return empty, err

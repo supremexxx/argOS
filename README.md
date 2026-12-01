@@ -16,7 +16,7 @@ What runs from source today, on SQLite and PostgreSQL:
 | Ingestion gateway | Authenticated native JSON/GZIP envelopes over HTTPS, per-project privacy catalog, per-event acknowledgment after a durable commit |
 | `argos-token` (Go) | First initialization or single-use web bootstrap, organizations, projects, roles, keys, tokens, passwords, MFA and recovery codes, audit, export and deletion |
 | `argos-worker` (Go) | Logs, spans, exact grouping of errors and crashes, aggregates of every event type |
-| `argos-management` (Go) | TLS API for events, incidents, triage, similar errors, job actions, browser sessions with TOTP or passkeys and audited single-event export |
+| `argos-management` (Go) | TLS API for events, incidents, triage, similar errors, job actions, project administration, browser sessions with TOTP or passkeys and audited single-event export |
 | [Dashboard](dashboard/README.md) (draft) | Sign-in, incident list and detail, triage |
 | `argos-retention` (Go) | Purge of expired raw events, finished jobs, deduplication receipts and aggregates |
 | [JavaScript SDK](sdks/javascript/README.md) (draft, Node and browser) | Error capture, filtering before a bounded local queue, delivery with retries |

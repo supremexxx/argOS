@@ -2,7 +2,6 @@ package sqlstore
 
 import (
 	"context"
-	"crypto/hmac"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -19,9 +18,9 @@ type issuePosition struct {
 }
 
 // Issue cursors are signed in their own domain, so they cannot page events.
-func (s *Store) issueMAC(data []byte) []byte {
-	return s.mac(append([]byte("issues\x00"), data...))
-}
+func issueDomain(data []byte) []byte { return append([]byte("issues\x00"), data...) }
+
+func (s *Store) issueMAC(data []byte) []byte { return s.mac(issueDomain(data)) }
 
 // ListIssues returns incidents of a project, most recently updated first. The
 // caller authorizes the project. An incident updated between two pages can
@@ -36,7 +35,7 @@ func (s *Store) ListIssues(ctx context.Context, q grouping.IssueQuery) (grouping
 		a, b, ok := strings.Cut(q.Cursor, ".")
 		data, err := encoding.Strict().DecodeString(a)
 		signature, e := encoding.Strict().DecodeString(b)
-		if !ok || err != nil || e != nil || !hmac.Equal(s.issueMAC(data), signature) || json.Unmarshal(data, &after) != nil || after.Project != q.Project || after.Status != q.Status || after.ID == "" {
+		if !ok || err != nil || e != nil || !s.signed(issueDomain(data), signature) || json.Unmarshal(data, &after) != nil || after.Project != q.Project || after.Status != q.Status || after.ID == "" {
 			return page, platform.Validation
 		}
 	}

@@ -50,6 +50,16 @@ func TestAuthorizationMatrix(t *testing.T) {
 			second, err := tenancy.CreateProject(ctx, instance.Organization, instance.Owner, "web", "production", "local-uid:1")
 			must(err)
 			own, foreign := instance.Project, second.Project
+			keys, err := sqlstore.NewCollectionKeys(db)
+			must(err)
+			environments, err := tenancy.ListEnvironments(ctx, foreign, 1)
+			must(err)
+			for range 4 {
+				_, err = keys.Create(ctx, own, instance.Environment, "local-uid:1", time.Now().Add(time.Hour))
+				must(err)
+			}
+			_, err = keys.Create(ctx, foreign, environments[0].ID, "local-uid:1", time.Now().Add(time.Hour))
+			must(err)
 
 			store, err := sqlstore.New(db, fixedClock{}, bytes.Repeat([]byte{1}, 32))
 			must(err)
@@ -235,6 +245,78 @@ func TestAuthorizationMatrix(t *testing.T) {
 					if !refused(status) {
 						t.Fatal(role, "export", what, status)
 					}
+				}
+				// Administration follows the same roles, for sessions only.
+				admin2 := func(method, path, body string, credential func(*http.Request)) (int, string) {
+					request := httptest.NewRequest(method, origin+path, strings.NewReader(body))
+					credential(request)
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					return response.Code, response.Body.String()
+				}
+				suffix := string(role)
+				mine, theirs := "/api/v1/projects/"+string(own), "/api/v1/projects/"+string(foreign)
+				later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+				configure := []authorization.Role{authorization.ProjectAdmin, authorization.OrganizationOwner}
+				manage := []authorization.Role{authorization.OrganizationOwner}
+				var keyID string
+				must(db.QueryRow("SELECT credential_id FROM credentials WHERE kind='ingestion' AND project_id=$1 AND revoked_at IS NULL LIMIT 1", own).Scan(&keyID))
+				var foreignKey string
+				must(db.QueryRow("SELECT credential_id FROM credentials WHERE kind='ingestion' AND project_id=$1 LIMIT 1", foreign).Scan(&foreignKey))
+				administration := []struct {
+					method, path, body string
+					roles              []authorization.Role
+					scoped             bool
+				}{
+					{"GET", "/members", "", manage, true},
+					{"POST", "/members", `{"login":"guest-` + suffix + `@example.test","role":"viewer"}`, manage, true},
+					{"POST", "/members/remove", `{"login":"guest-` + suffix + `@example.test"}`, manage, true},
+					{"GET", "/environments", "", configure, true},
+					{"POST", "/environments", `{"environment_name":"env-` + suffix + `"}`, configure, true},
+					{"GET", "/collection-keys", "", configure, true},
+					{"POST", "/collection-keys", `{"environment_id":"` + instance.Environment + `","expires_at":"` + later + `"}`, configure, true},
+					{"POST", "/collection-keys/" + keyID + "/rotate", `{"expires_at":"` + later + `","overlap_seconds":60}`, configure, true},
+					{"POST", "/collection-keys/" + keyID + "/revoke", `{}`, configure, true},
+					{"GET", "/api/v1/organization/projects", "", manage, false},
+					{"POST", "/api/v1/organization/projects", `{"project_slug":"p-` + suffix + `","environment_name":"production"}`, manage, false},
+					{"GET", "/api/v1/organization/audit?limit=5", "", manage, false},
+				}
+				for _, entry := range administration {
+					path := entry.path
+					if entry.scoped {
+						path = mine + path
+					}
+					allowed := slices.Contains(entry.roles, role)
+					if status, _ := admin2(entry.method, path, entry.body, bearer); !refused(status) {
+						t.Fatal(role, entry.path, "with a token", status)
+					}
+					if entry.scoped {
+						if status, _ := admin2(entry.method, theirs+entry.path, entry.body, cookie); !refused(status) {
+							t.Fatal(role, entry.path, "in another project", status)
+						}
+					}
+					if entry.method == "POST" {
+						if status, _ := admin2(entry.method, path, entry.body, func(r *http.Request) {
+							r.AddCookie(&http.Cookie{Name: "__Host-argos_session", Value: session.Session})
+							r.Header.Set("Origin", origin)
+						}); !refused(status) {
+							t.Fatal(role, entry.path, "without CSRF", status)
+						}
+					}
+					// Without a current second factor nothing is administered.
+					m.ok("UPDATE mfa_evidence SET verified_until=verified_until-86400000000")
+					if status, _ := admin2(entry.method, path, entry.body, cookie); !refused(status) {
+						t.Fatal(role, entry.path, "without MFA", status)
+					}
+					m.ok("UPDATE mfa_evidence SET verified_until=verified_until+86400000000")
+					status, body := admin2(entry.method, path, entry.body, cookie)
+					if allowed != (status < 300) || (!allowed && !refused(status)) {
+						t.Fatal(role, entry.method, entry.path, status, body)
+					}
+				}
+				// A key of another project is out of reach through one's own.
+				if status, _ := admin2("POST", mine+"/collection-keys/"+foreignKey+"/revoke", `{}`, cookie); !refused(status) {
+					t.Fatal(role, "foreign key", status)
 				}
 				// A session without its CSRF secret changes nothing.
 				if status := call("triage", "own", "own", func(r *http.Request) {

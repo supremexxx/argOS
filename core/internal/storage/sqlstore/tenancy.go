@@ -10,7 +10,10 @@ import (
 )
 
 // Tenancy manages the projects and environments of an initialized instance.
-type Tenancy struct{ db *sql.DB }
+type Tenancy struct {
+	db    *sql.DB
+	guard Guard
+}
 
 type ProjectInfo struct {
 	ID   platform.Project `json:"project_id"`
@@ -51,6 +54,9 @@ func (t *Tenancy) CreateProject(ctx context.Context, org, owner, slug, environme
 		return empty, dbError(ctx, err)
 	}
 	defer tx.Rollback()
+	if err = t.guard.check(ctx, tx); err != nil {
+		return empty, err
+	}
 	// Writing first locks the organization, and the database on SQLite, before
 	// the ownership read.
 	n, err := affected(ctx, tx, `UPDATE organizations SET name=name WHERE org_id=$1`, org)
@@ -111,6 +117,9 @@ func (t *Tenancy) CreateEnvironment(ctx context.Context, project platform.Projec
 		return empty, dbError(ctx, err)
 	}
 	defer tx.Rollback()
+	if err = t.guard.check(ctx, tx); err != nil {
+		return empty, err
+	}
 	n, err := affected(ctx, tx, `UPDATE projects SET slug=slug WHERE project_id=$1`, project)
 	if err != nil {
 		return empty, err

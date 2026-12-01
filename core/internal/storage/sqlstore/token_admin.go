@@ -25,7 +25,10 @@ type CreatedToken struct {
 	TokenInfo
 	Secret string `json:"secret"`
 }
-type TokenAdmin struct{ db *sql.DB }
+type TokenAdmin struct {
+	db    *sql.DB
+	guard Guard
+}
 
 func NewTokenAdmin(db *sql.DB) (*TokenAdmin, error) {
 	if db == nil {

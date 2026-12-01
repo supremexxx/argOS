@@ -22,6 +22,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/supremexxx/argOS/core/internal/bootstrap"
 	"github.com/supremexxx/argOS/core/internal/platform"
+	"github.com/supremexxx/argOS/core/internal/storage/sqlstore"
 	"github.com/supremexxx/argOS/core/internal/transport"
 	"github.com/supremexxx/argOS/core/migrations"
 )
@@ -103,7 +104,15 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 			return errors.New("invalid ARGOS_CURSOR_KEY")
 		}
 	}
-	handler, err := bootstrap.ManagementHandlerWithCursorKey(db, *engine, mfaKey, getenv("ARGOS_MANAGEMENT_ORIGIN"), cursorKey)
+	var previousKeys [][]byte
+	if encoded := getenv("ARGOS_CURSOR_KEY_PREVIOUS"); encoded != "" {
+		previous, err := base64.RawStdEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(previous) != 32 || cursorKey == nil {
+			return errors.New("invalid ARGOS_CURSOR_KEY_PREVIOUS, or ARGOS_CURSOR_KEY is missing")
+		}
+		previousKeys = [][]byte{previous}
+	}
+	handler, err := bootstrap.ManagementHandlerWithCursorKey(db, *engine, mfaKey, getenv("ARGOS_MANAGEMENT_ORIGIN"), cursorKey, previousKeys...)
 	if err != nil {
 		return err
 	}
@@ -122,7 +131,15 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if *signinRate > 0 {
 		credentials = transport.NewLimiter(float64(*signinRate)/60, *signinRate)
 	}
-	handler = transport.RateLimit(handler, requests, credentials)
+	var shared []transport.Allower
+	if *signinRate > 0 {
+		limiter, err := sqlstore.NewSharedLimiter(db, *signinRate)
+		if err != nil {
+			return err
+		}
+		shared = []transport.Allower{limiter}
+	}
+	handler = transport.RateLimit(handler, requests, credentials, shared...)
 	listener, err := net.Listen("tcp", *address)
 	if err != nil {
 		return errors.New("management listener unavailable")

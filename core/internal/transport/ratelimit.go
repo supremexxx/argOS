@@ -175,25 +175,35 @@ func clientAddress(r *http.Request) string {
 	return host
 }
 
+// Allower takes one attempt for a key, or says how long to wait.
+type Allower interface {
+	Allow(string) (bool, time.Duration)
+}
+
 // RateLimit protects API routes per client address, with a second, stricter
-// limit on credential checks. A nil limiter disables its limit.
-func RateLimit(next http.Handler, requests, credentials *Limiter) http.Handler {
+// limit on credential checks, which shared limiters may extend across replicas.
+// A nil limiter disables its limit.
+func RateLimit(next http.Handler, requests, credentials *Limiter, shared ...Allower) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/api/") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		limiters := []*Limiter{requests}
+		var limiters []Allower
+		if requests != nil {
+			limiters = append(limiters, requests)
+		}
 		switch strings.TrimSuffix(r.URL.Path, "/") {
 		case "/api/v1/session/login", "/api/v1/session/mfa", "/api/v1/mfa/verify", "/api/v1/bootstrap",
 			"/api/v1/session/passkey", "/api/v1/passkeys/options":
-			limiters = append(limiters, credentials)
+			// The in-memory limit comes first and protects the database.
+			if credentials != nil {
+				limiters = append(limiters, credentials)
+			}
+			limiters = append(limiters, shared...)
 		}
 		address := clientAddress(r)
 		for _, limiter := range limiters {
-			if limiter == nil {
-				continue
-			}
 			if ok, wait := limiter.Allow(address); !ok {
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "application/json")

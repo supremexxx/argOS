@@ -16,7 +16,10 @@ import (
 
 // CollectionKeys stores only fingerprints; each collection credential has a
 // project and environment selected by the operator, never by the SDK.
-type CollectionKeys struct{ db *sql.DB }
+type CollectionKeys struct {
+	db    *sql.DB
+	guard Guard
+}
 type CreatedCollectionKey struct {
 	ID          string           `json:"id"`
 	Project     platform.Project `json:"project_id"`
@@ -56,6 +59,9 @@ func (k *CollectionKeys) Create(ctx context.Context, project platform.Project, e
 		return out, dbError(ctx, err)
 	}
 	defer tx.Rollback()
+	if err = k.guard.check(ctx, tx); err != nil {
+		return out, err
+	}
 	var org string
 	err = tx.QueryRowContext(ctx, `SELECT p.org_id FROM projects p JOIN environments e ON e.project_id=p.project_id WHERE p.project_id=$1 AND e.environment_id=$2`, project, environment).Scan(&org)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -117,6 +123,9 @@ func (k *CollectionKeys) Revoke(ctx context.Context, project platform.Project, i
 		return dbError(ctx, err)
 	}
 	defer tx.Rollback()
+	if err = k.guard.check(ctx, tx); err != nil {
+		return err
+	}
 	now := time.Now().UTC().UnixMicro()
 	var org string
 	err = tx.QueryRowContext(ctx, `UPDATE credentials SET revoked_at=$1 WHERE project_id=$2 AND credential_id=$3 AND kind='ingestion' AND revoked_at IS NULL RETURNING org_id`, now, project, id).Scan(&org)

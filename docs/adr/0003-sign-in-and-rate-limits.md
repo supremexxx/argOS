@@ -8,7 +8,7 @@ A sign-in request that carries a session cookie is accepted from the configured 
 
 ## Request limits
 
-Limits are token buckets held in memory by each server process; they protect one instance and are not shared between replicas. Refusals return 429 with `Retry-After`.
+Limits are token buckets held in memory by each server process. Sign-in and MFA attempts are also counted per minute in the database, so that replicas share that budget; only a hash of the address is stored, for at most a few minutes, and an attempt that cannot be counted is refused. The other limits apply to each instance. Refusals return 429 with `Retry-After`.
 
 | Limit | Default | Burst |
 |---|---|---|
@@ -17,4 +17,4 @@ Limits are token buckets held in memory by each server process; they protect one
 | Management, per address | 20 requests/s | 100 |
 | Sign-in and MFA, per address | 10/min | 10 |
 
-Forwarded-address headers are ignored until trusted proxies can be configured.
+Forwarded-address headers are ignored except from the proxies configured with `argos-server -trusted-proxies`.

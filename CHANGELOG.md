@@ -19,4 +19,6 @@ No version has been released.
 - Ingestion gateway in Go, single server executable with versioned configuration, trusted proxies and internal metrics.
 - Processing of every event type, normalized measurements and minute, hour and day aggregates with their retention.
 - Authorization matrix over every resource operation, linting and dependency analysis in CI.
+- Administration of members, environments, collection keys, projects and audit through the API.
+- Sign-in limits shared between replicas and cursor key replacement.
 - No published SDK packages or production distributions yet.
