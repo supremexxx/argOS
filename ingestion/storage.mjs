@@ -52,7 +52,7 @@ export async function openStorage({ engine, sqlitePath, connectionString }) {
     try {
       const result = commitSql((sql,args) => sqliteQuery(sql,args), scope, event);
       db.exec("COMMIT"); return result;
-    } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+    } catch (error) { try { db.exec("ROLLBACK"); } catch { /* the first failure is reported */ } throw error; }
   }
   function values(scope,event) {
     const body = serialize(event), id = event.event_id.toLowerCase(), now = micros(), milliseconds = Date.parse(event.timestamp);
@@ -94,7 +94,7 @@ export async function openStorage({ engine, sqlitePath, connectionString }) {
         await query(client,`INSERT INTO jobs(project_id,job_id,job_type,idempotency_key,state,fencing_token,next_attempt_at) VALUES($1,$2,'process_event',$3,'pending',0,$4)`,[scope.project_id,v.id,v.id,v.now]);
       }
       await client.query("COMMIT"); return outcome;
-    } catch (error) { try { await client.query("ROLLBACK"); } catch {} throw error; } finally { client.release(); }
+    } catch (error) { try { await client.query("ROLLBACK"); } catch { /* the first failure is reported */ } throw error; } finally { client.release(); }
   }
   // The database answers and holds the expected schema version.
   async function ready() {

@@ -13,6 +13,6 @@ The baseline review (FND-001) classified ADR-001 to ADR-063 as retained, conditi
 
 Known departures from the baseline, to be closed or confirmed:
 
-- Domain packages and storage adapters are laid out differently from the proposed tree (ADR-064).
+- Domain packages and storage adapters are laid out differently from the proposed tree (ADR-064). The actual layout and its tested import rule are described in [STRUCTURE.md](../STRUCTURE.md) and kept.
 
 Accepted does not mean validated: ADR-063 requires experimental evidence before a decision is declared proven.

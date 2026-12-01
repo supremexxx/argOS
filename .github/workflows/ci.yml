@@ -58,6 +58,28 @@ jobs:
         working-directory: core
       - run: npm run test:e2e
 
+  analysis:
+    name: Lint and dependency analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm audit --audit-level=high
+      - run: npm audit --audit-level=high
+        working-directory: dashboard
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags=integration ./...
+        working-directory: core
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags=integration ./...
+        working-directory: core
+
   dashboard:
     name: Dashboard types, tests and build
     runs-on: ubuntu-latest

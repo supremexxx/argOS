@@ -143,6 +143,8 @@ export function filterForPersistence(event, policy = defaults) {
     return clean;
   } catch (error) {
     if (error instanceof InvalidEvent) return null;
+    // The cause may quote event content, so it is deliberately dropped.
+    // eslint-disable-next-line preserve-caught-error
     throw new Error("privacy_filter_failed");
   }
 }
