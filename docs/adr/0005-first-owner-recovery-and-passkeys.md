@@ -11,7 +11,8 @@ Status: accepted (delegated), 2026-12-01.
 - A passkey belongs to one membership. It cannot open a session in another organization.
 - Registering one needs the password again, and a TOTP or recovery code when the member has an administrative role or an enrolled factor. An administrator without a factor cannot register. A passkey registered with only a password stops working if its owner later becomes an administrator.
 - A signature counter that goes backwards refuses the sign-in and is audited.
-- Challenges are stored hashed, expire after five minutes, work once and are limited in number.
+- Challenges are stored hashed, expire after five minutes and work once. Their number is bounded; a new one replaces the oldest, and starting a sign-in counts against the sign-in rate limit.
+- Recovery ends earlier access: a password change revokes every passkey of the user, a factor reset revokes the passkeys and browser sessions of that membership, and removing a member from the organization's last project revokes their passkeys there.
 
 ## Not covered
 

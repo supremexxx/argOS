@@ -3677,7 +3677,9 @@
           "overlap_seconds": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 2592000
+            "maximum": 2592000,
+            "default": 86400,
+            "description": "How long the replaced key keeps working; 0 ends it at once."
           }
         },
         "additionalProperties": false

@@ -124,7 +124,7 @@ func TestCredentialRotationAndDataLifecycle(t *testing.T) {
 					}
 				}
 			}
-			data, err := sqlstore.NewDataAdmin(db)
+			data, err := sqlstore.NewDataAdmin(db, engine)
 			must(err)
 			var exported []string
 			count, err := data.Export(ctx, instance.Project, "local-uid:1", func(body string) error {

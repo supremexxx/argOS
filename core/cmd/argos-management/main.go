@@ -144,7 +144,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if err != nil {
 		return errors.New("management listener unavailable")
 	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	server := bootstrap.TLSServer(handler, 30*time.Second, time.Minute)
 	done := make(chan error, 1)
 	go func() { done <- server.ServeTLS(listener, *cert, *key) }()
 	select {

@@ -2,23 +2,18 @@
 package contract
 
 import (
-	"bytes"
 	_ "embed"
-	"errors"
+	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
-
-	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // A copy of protocol/schemas/v1; a test keeps the two identical.
 //
 //go:embed schema/telemetry-envelope.schema.json
 var telemetrySchema []byte
-
-const telemetryID = "urn:argos:protocol:v1"
 
 // The schema is written for ECMAScript expressions. Those that RE2 cannot
 // express are matched by hand; any other unsupported one stops the build of the
@@ -57,19 +52,15 @@ func Route(s string) bool {
 	return true
 }
 
-type handMatched struct {
-	pattern string
-	match   func(string) bool
-}
-
-func (m handMatched) MatchString(s string) bool { return m.match(s) }
-func (m handMatched) String() string            { return m.pattern }
-
-func engine(pattern string) (jsonschema.Regexp, error) {
+func engine(pattern string) (func(string) bool, error) {
 	if match, ok := lookaheads[pattern]; ok {
-		return handMatched{pattern, match}, nil
+		return match, nil
 	}
-	return regexp.Compile(pattern)
+	compiled, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	return compiled.MatchString, nil
 }
 
 var (
@@ -104,46 +95,28 @@ func validDateTime(s string) bool {
 	return hour == 23 && minute == 59 && second < 61
 }
 
-func format(name string, check func(string) bool) *jsonschema.Format {
-	return &jsonschema.Format{Name: name, Validate: func(value any) error {
-		if s, ok := value.(string); ok && !check(s) {
-			return errors.New("invalid " + name)
-		}
-		return nil
-	}}
-}
-
 // Validator checks decoded JSON values, with numbers as float64.
-type Validator struct{ batch, event *jsonschema.Schema }
+type Validator struct{ batch, event *node }
 
 // New compiles the validators once per process.
 var New = sync.OnceValues(func() (*Validator, error) {
-	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(telemetrySchema))
-	if err != nil {
+	var document any
+	if err := json.Unmarshal(telemetrySchema, &document); err != nil {
 		return nil, err
 	}
-	compiler := jsonschema.NewCompiler()
-	compiler.DefaultDraft(jsonschema.Draft2020)
-	compiler.UseRegexpEngine(engine)
-	compiler.AssertFormat()
-	for _, f := range []*jsonschema.Format{
-		format("uuid", uuidFormat.MatchString),
-		format("date-time", validDateTime),
-		format("name-128-bytes", func(s string) bool { return len(s) <= 128 }),
-		format("uint64-decimal", func(s string) bool {
+	c := &compiler{document: document, refs: map[string]*node{}, patterns: engine, formats: map[string]func(string) bool{
+		"uuid":           uuidFormat.MatchString,
+		"date-time":      validDateTime,
+		"name-128-bytes": func(s string) bool { return len(s) <= 128 },
+		"uint64-decimal": func(s string) bool {
 			return decimal.MatchString(s) && (len(s) < 20 || s <= "18446744073709551615")
-		}),
-	} {
-		compiler.RegisterFormat(f)
-	}
-	if err = compiler.AddResource(telemetryID, document); err != nil {
-		return nil, err
-	}
-	batch, err := compiler.Compile(telemetryID + "#/$defs/batch")
+		},
+	}}
+	batch, err := c.resolve("#/$defs/batch")
 	if err != nil {
 		return nil, err
 	}
-	event, err := compiler.Compile(telemetryID + "#/$defs/event")
+	event, err := c.resolve("#/$defs/event")
 	if err != nil {
 		return nil, err
 	}
@@ -151,11 +124,11 @@ var New = sync.OnceValues(func() (*Validator, error) {
 })
 
 // Batch checks the envelope without looking into its events.
-func (v *Validator) Batch(value any) bool { return v.batch.Validate(value) == nil }
+func (v *Validator) Batch(value any) bool { return v.batch.valid(value) }
 
 // Event checks one event, including that a span is not its own parent.
 func (v *Validator) Event(value any) bool {
-	if v.event.Validate(value) != nil {
+	if !v.event.valid(value) {
 		return false
 	}
 	object, _ := value.(map[string]any)

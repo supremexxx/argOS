@@ -67,6 +67,21 @@ func TestRateLimit(t *testing.T) {
 	}
 }
 
+func TestEveryCredentialRouteIsLimited(t *testing.T) {
+	for _, path := range []string{"/api/v1/session/login", "/api/v1/session/mfa", "/api/v1/mfa/verify", "/api/v1/bootstrap", "/api/v1/session/passkey/options", "/api/v1/session/passkey", "/api/v1/passkeys/options"} {
+		handler := RateLimit(http.NotFoundHandler(), nil, NewLimiter(0.001, 1))
+		var last int
+		for range 2 {
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest("POST", "https://x"+path, nil))
+			last = recorder.Code
+		}
+		if last != http.StatusTooManyRequests {
+			t.Error(path, last)
+		}
+	}
+}
+
 func TestTrustedProxies(t *testing.T) {
 	for _, list := range []string{"0.0.0.0/0", "::/0", "nonsense", "10.0.0.0/33"} {
 		if _, err := ParseProxies(list); err == nil {

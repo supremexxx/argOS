@@ -159,12 +159,20 @@ func (h AdministrationHandler) serve(w http.ResponseWriter, r *http.Request, mem
 	case "POST collection-keys/{id}/rotate":
 		var input struct {
 			Expires time.Time `json:"expires_at"`
-			Overlap int64     `json:"overlap_seconds"`
+			Overlap *int64    `json:"overlap_seconds"`
 		}
-		if !decodeStrict(w, r, 4096, &input) || input.Overlap < 0 || input.Overlap > 30*24*3600 {
+		if !decodeStrict(w, r, 4096, &input) {
 			return invalid, platform.Validation
 		}
-		return created(h.Service.RotateCollectionKey(ctx, member, project, id, input.Expires, time.Duration(input.Overlap)*time.Second))
+		// Only an explicit zero ends the replaced key at once.
+		overlap := int64(24 * 3600)
+		if input.Overlap != nil {
+			overlap = *input.Overlap
+		}
+		if overlap < 0 || overlap > 30*24*3600 {
+			return invalid, platform.Validation
+		}
+		return created(h.Service.RotateCollectionKey(ctx, member, project, id, input.Expires, time.Duration(overlap)*time.Second))
 	case "GET organization/projects":
 		return listed(h.Service.Projects(ctx, member))
 	case "POST organization/projects":

@@ -275,7 +275,8 @@ func TestAuthorizationMatrix(t *testing.T) {
 					{"POST", "/environments", `{"environment_name":"env-` + suffix + `"}`, configure, true},
 					{"GET", "/collection-keys", "", configure, true},
 					{"POST", "/collection-keys", `{"environment_id":"` + instance.Environment + `","expires_at":"` + later + `"}`, configure, true},
-					{"POST", "/collection-keys/" + keyID + "/rotate", `{"expires_at":"` + later + `","overlap_seconds":60}`, configure, true},
+					// No overlap given: the default keeps the replaced key working.
+					{"POST", "/collection-keys/" + keyID + "/rotate", `{"expires_at":"` + later + `"}`, configure, true},
 					{"POST", "/collection-keys/" + keyID + "/revoke", `{}`, configure, true},
 					{"GET", "/api/v1/organization/projects", "", manage, false},
 					{"POST", "/api/v1/organization/projects", `{"project_slug":"p-` + suffix + `","environment_name":"production"}`, manage, false},
@@ -310,6 +311,9 @@ func TestAuthorizationMatrix(t *testing.T) {
 					}
 					m.ok("UPDATE mfa_evidence SET verified_until=verified_until+86400000000")
 					status, body := admin2(entry.method, path, entry.body, cookie)
+					if allowed && strings.HasSuffix(entry.path, "/rotate") && m.number("SELECT COUNT(*) FROM credentials WHERE credential_id=$1 AND expires_at>$2", keyID, time.Now().Add(30*time.Minute).UnixMicro()) != 1 {
+						t.Fatal(role, "rotation ended the replaced key at once", body)
+					}
 					if allowed != (status < 300) || (!allowed && !refused(status)) {
 						t.Fatal(role, entry.method, entry.path, status, body)
 					}

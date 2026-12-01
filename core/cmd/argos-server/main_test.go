@@ -162,6 +162,15 @@ func TestServerReceivesAndProcesses(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	// A client that offers HTTP/2 is answered with HTTP/1.1.
+	modern := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: true}}
+	for _, address := range []string{addresses.Ingestion, addresses.Management} {
+		response, err := modern.Get("https://" + address + "/health/live")
+		if err != nil || response.ProtoMajor != 1 {
+			t.Fatal("protocol", err)
+		}
+		response.Body.Close()
+	}
 	if response, err := client.Get("https://" + addresses.Management + "/health/ready"); err != nil || response.StatusCode != http.StatusOK {
 		t.Fatal("management", err)
 	}

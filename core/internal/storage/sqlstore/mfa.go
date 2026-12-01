@@ -251,6 +251,17 @@ func (m *MFA) Reset(ctx context.Context, org, user, actor string) error {
 	if err != nil {
 		return dbError(ctx, err)
 	}
+	// A reset is a recovery: passkeys and sessions from before it end too.
+	now := m.now().UTC().UnixMicro()
+	for _, query := range []string{
+		`UPDATE passkeys SET revoked_at=$1 WHERE org_id=$2 AND user_id=$3 AND revoked_at IS NULL`,
+		`UPDATE management_sessions SET revoked_at=$1 WHERE org_id=$2 AND user_id=$3 AND revoked_at IS NULL`,
+		`UPDATE credentials SET revoked_at=$1 WHERE org_id=$2 AND user_id=$3 AND kind='user_session' AND revoked_at IS NULL`,
+	} {
+		if _, err = affected(ctx, tx, query, now, org, user); err != nil {
+			return err
+		}
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,$3,'mfa.reset','success',$4,$5)`, org, audit, actor, user, m.now().UTC().UnixMicro())
 	if err != nil {
 		return dbError(ctx, err)

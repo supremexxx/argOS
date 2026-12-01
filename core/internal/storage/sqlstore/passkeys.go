@@ -29,6 +29,8 @@ type Passkeys struct {
 	web   *webauthn.WebAuthn
 	login *Login
 	now   func() time.Time
+	// capacity bounds the unanswered challenges of one kind.
+	capacity int
 }
 
 // PasskeysSupported reports whether an origin can be a WebAuthn relying party,
@@ -47,7 +49,7 @@ func NewPasskeys(db *sql.DB, origin string, login *Login) (*Passkeys, error) {
 	if err != nil {
 		return nil, platform.Validation
 	}
-	return &Passkeys{db: db, web: web, login: login, now: time.Now}, nil
+	return &Passkeys{db: db, web: web, login: login, now: time.Now, capacity: liveCeremonies}, nil
 }
 
 // Ceremony is one single-use challenge for the browser.
@@ -106,13 +108,13 @@ func (p *Passkeys) storeCeremony(ctx context.Context, kind string, member identi
 	if secondFactor {
 		factor = 1
 	}
-	n, err := affected(ctx, p.db, `INSERT INTO passkey_ceremonies(digest,kind,org_id,credential_id,second_factor,state,expires_at)
- SELECT $1,CAST($2 AS TEXT),$3,$4,$5,$6,$7 WHERE (SELECT COUNT(*) FROM passkey_ceremonies WHERE kind=CAST($2 AS TEXT))<$8`, digest[:], kind, org, credential, factor, string(data), now.Add(ceremonyLifetime).UnixMicro(), liveCeremonies)
-	if err != nil {
+	// A full table drops its oldest challenges: refusing new ones would let any
+	// anonymous caller stop every sign-in.
+	if _, err = affected(ctx, p.db, `DELETE FROM passkey_ceremonies WHERE digest IN (SELECT digest FROM passkey_ceremonies WHERE kind=$1 ORDER BY expires_at DESC,digest LIMIT $2 OFFSET $3)`, kind, p.capacity, p.capacity-1); err != nil {
 		return "", err
 	}
-	if n != 1 {
-		return "", platform.Unavailable
+	if _, err = affected(ctx, p.db, `INSERT INTO passkey_ceremonies(digest,kind,org_id,credential_id,second_factor,state,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, digest[:], kind, org, credential, factor, string(data), now.Add(ceremonyLifetime).UnixMicro()); err != nil {
+		return "", err
 	}
 	return id, nil
 }

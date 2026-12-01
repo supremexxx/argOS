@@ -106,6 +106,13 @@ function wireCases() {
   add("huge number in event", raw(JSON.stringify(batch(fresh(), fresh())), '"n":1e400,'));
   add("huge number alone", raw(one(), '"n":-1e400,'));
   add("imprecise number", one().replace('"line":12', '"line":9007199254740993'));
+  const backslash = String.fromCharCode(92);
+  const escaped = units => '"' + units.map(unit => backslash + "u" + unit).join("") + '"';
+  for (const [name, key] of [["pair", ["d83d", "de00"]], ["lone high", ["d800"]], ["lone low", ["dc00"]], ["reversed", ["de00", "d83d"]]]) {
+    add("surrogate key " + name, raw(JSON.stringify(batch(fresh(), fresh())), `"extra":{${escaped(key)}:"a"},`));
+    add("surrogate root key " + name, one().replace("{", `{${escaped(key)}:1,`));
+  }
+  add("colliding surrogate keys", raw(one(), `"attributes2":{${escaped(["d800"])}:{},${escaped(["d801"])}:"a"},`));
   add("huge number at root", one().replace("{", '{"n":1e400,'));
   add("tiny number", raw(one(), '"n":1e-400,'));
   add("hundred events", json(batch(...Array.from({ length: 100 }, () => fresh()))));

@@ -192,13 +192,26 @@ type AuditEntry struct {
 }
 
 // DataAdmin performs audited local operations on stored data.
-type DataAdmin struct{ db *sql.DB }
+type DataAdmin struct {
+	db *sql.DB
+	// purgeLocks are taken before a purge, so that nothing arrives or is
+	// processed while it runs. SQLite already serializes writers.
+	purgeLocks []string
+}
 
-func NewDataAdmin(db *sql.DB) (*DataAdmin, error) {
+func NewDataAdmin(db *sql.DB, engine string) (*DataAdmin, error) {
 	if db == nil {
 		return nil, platform.Validation
 	}
-	return &DataAdmin{db: db}, nil
+	switch engine {
+	case "sqlite3":
+		return &DataAdmin{db: db}, nil
+	case "postgres":
+		// Ingestion writes the receipt first and workers the job first.
+		return &DataAdmin{db: db, purgeLocks: []string{`LOCK TABLE event_dedup IN EXCLUSIVE MODE`, `LOCK TABLE jobs IN EXCLUSIVE MODE`, `LOCK TABLE events IN EXCLUSIVE MODE`}}, nil
+	default:
+		return nil, platform.Validation
+	}
 }
 
 // Audit returns the newest entries of an organization.
@@ -291,7 +304,7 @@ func (d *DataAdmin) DeleteEvent(ctx context.Context, project platform.Project, e
 	if project == "" || event == "" {
 		return platform.Validation
 	}
-	return d.change(ctx, project, actor, "data.delete.event", event, func(tx *sql.Tx) error {
+	return d.change(ctx, project, actor, "data.delete.event", event, nil, func(tx *sql.Tx) error {
 		n, err := affected(ctx, tx, `DELETE FROM events WHERE project_id=$1 AND event_id=$2`, project, event)
 		if err != nil {
 			return err
@@ -311,7 +324,7 @@ func (d *DataAdmin) PurgeProject(ctx context.Context, project platform.Project, 
 	if project == "" || confirm == "" {
 		return platform.Validation
 	}
-	return d.change(ctx, project, actor, "data.purge.project", string(project), func(tx *sql.Tx) error {
+	return d.change(ctx, project, actor, "data.purge.project", string(project), d.purgeLocks, func(tx *sql.Tx) error {
 		var slug string
 		if err := tx.QueryRowContext(ctx, `SELECT slug FROM projects WHERE project_id=$1`, project).Scan(&slug); err != nil {
 			return dbError(ctx, err)
@@ -329,7 +342,7 @@ func (d *DataAdmin) PurgeProject(ctx context.Context, project platform.Project, 
 }
 
 // change runs a deletion and its audit entry in one transaction.
-func (d *DataAdmin) change(ctx context.Context, project platform.Project, actor, action, resource string, apply func(*sql.Tx) error) error {
+func (d *DataAdmin) change(ctx context.Context, project platform.Project, actor, action, resource string, locks []string, apply func(*sql.Tx) error) error {
 	if actor == "" || len(actor) > 256 {
 		return platform.Validation
 	}
@@ -342,6 +355,11 @@ func (d *DataAdmin) change(ctx context.Context, project platform.Project, actor,
 		return dbError(ctx, err)
 	}
 	defer tx.Rollback()
+	for _, lock := range locks {
+		if _, err = affected(ctx, tx, lock); err != nil {
+			return err
+		}
+	}
 	n, err := affected(ctx, tx, `UPDATE projects SET slug=slug WHERE project_id=$1`, project)
 	if err != nil {
 		return err

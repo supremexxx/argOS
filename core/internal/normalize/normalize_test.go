@@ -36,6 +36,11 @@ func TestMeasures(t *testing.T) {
 	if measures, err = Measures([]byte(`{"event_type":"performance.startup","payload":{"metric":"cold","unit":"ms","value":0}}`)); err != nil || measures[1].Metric != "performance.startup" {
 		t.Fatal(measures, err)
 	}
+	for _, payload := range []string{`{"metric":"[redacted]","unit":"ms","value":1}`, `{"metric":"cold","unit":"[redacted]","value":1}`} {
+		if measures, err = Measures([]byte(`{"event_type":"performance.render","payload":` + payload + `}`)); err != nil || len(measures) != 1 {
+			t.Fatal("redacted measurement", measures, err)
+		}
+	}
 	if _, err = Measures([]byte(`{`)); err == nil {
 		t.Fatal("malformed")
 	}

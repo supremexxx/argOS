@@ -78,6 +78,8 @@ export function parseCheckedJson(text, telemetry) {
       const key = JSON.parse(stringToken());
       if (keys.has(key)) record("duplicate_key", item);
       keys.add(key);
+      // Decoders disagree on unpaired surrogates, which could merge two keys.
+      if (/\p{Surrogate}/u.test(key)) record("invalid_key", item);
       skipSpace();
       if (!consume(":")) fail("invalid_json");
       skipSpace();

@@ -270,7 +270,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 		}
 		return json.NewEncoder(output).Encode(map[string]int{"factors": changed})
 	case "audit-list", "project-export", "event-delete", "project-purge":
-		data, err := sqlstore.NewDataAdmin(db)
+		data, err := sqlstore.NewDataAdmin(db, *engine)
 		if err != nil {
 			return err
 		}

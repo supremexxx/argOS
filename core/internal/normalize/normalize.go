@@ -17,6 +17,9 @@ const Version = 1
 
 const maxValueBytes = 128
 
+// redacted is the marker the privacy policy stores instead of a filtered label.
+const redacted = "[redacted]"
+
 // Measure is one value contributed by an event to a series.
 type Measure struct {
 	Metric, Unit string
@@ -131,7 +134,8 @@ func Measures(body []byte) ([]Measure, error) {
 		measures = append(measures, Measure{Metric: "network.duration", Unit: "ms", Value: *e.Payload.Duration, Dimensions: dimensions(map[string]string{"method": e.Payload.Method, "route": Route(e.Payload.Route), "outcome": outcome})})
 	case e.Type == "trace.span" && e.Payload.Duration != nil:
 		measures = append(measures, Measure{Metric: "span.duration", Unit: "ms", Value: *e.Payload.Duration, Dimensions: dimensions(map[string]string{"name": e.Payload.Name, "status": e.Payload.Outcome})})
-	case family == "performance" && e.Payload.Value != nil && e.Payload.Unit != "":
+	// Without its name and unit a value cannot share a series with others.
+	case family == "performance" && e.Payload.Value != nil && e.Payload.Unit != "" && e.Payload.Unit != redacted && e.Payload.Metric != redacted:
 		measures = append(measures, Measure{Metric: "performance." + name, Unit: bounded(e.Payload.Unit), Value: *e.Payload.Value, Dimensions: dimensions(map[string]string{"metric": e.Payload.Metric})})
 	}
 	return measures, nil
