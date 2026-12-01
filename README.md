@@ -6,7 +6,7 @@ argOS is an independent, planned open-source, self-hosted application observabil
 
 ## Project status
 
-Pre-release, under active development. There is no supported version, published SDK, dashboard or packaged distribution, and no security audit. Do not use it in production.
+Pre-release, under active development. There is no supported version, published SDK or packaged distribution, and no security audit. Do not use it in production.
 
 What runs from source today, on SQLite and PostgreSQL:
 
@@ -16,10 +16,11 @@ What runs from source today, on SQLite and PostgreSQL:
 | `argos-token` (Go) | First initialization, projects, environments, collection keys, management tokens, passwords and MFA |
 | `argos-worker` (Go) | Logs, spans, exact grouping of errors and crashes |
 | `argos-management` (Go) | TLS API for events, incidents, triage, similar errors, job actions, browser sessions and audited single-event export |
+| [Dashboard](dashboard/README.md) (draft) | Sign-in, incident list and detail, triage |
 | `argos-retention` (Go) | Purge of expired raw events, finished jobs and deduplication receipts |
 | [JavaScript SDK](sdks/javascript/README.md) (draft, Node and browser) | Error capture, filtering before a bounded local queue, delivery with retries |
 
-Not available yet, among others: published SDK packages, native SDKs, dashboard, alerting, symbolication, metrics, sessions, flows, OTLP and deployment packages. Event families without a processor are accepted and stay queued.
+Not available yet, among others: published SDK packages, native SDKs, alerting, symbolication, metrics, sessions, flows, OTLP and deployment packages. Event families without a processor are accepted and stay queued.
 
 All labels are redacted unless a project supplies a [privacy catalog](protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration), and grouping depends on it. Commands and their limits are described in the [Core documentation](core/README.md).
 
