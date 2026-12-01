@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { statSync, readFileSync } from "node:fs";
+import { statSync, readdirSync, readFileSync } from "node:fs";
 import { Pool } from "pg";
 
 // The credentials are deliberately different from management tokens.
@@ -25,12 +25,13 @@ export async function openStorage({ engine, sqlitePath, connectionString }) {
   } else throw new Error("database configuration invalid");
   const sqliteQuery = (sql, args = []) => db.prepare(sql.replace(/\$(\d+)/g, "?$1")).all(...args);
   const query = async (client, sql, args = []) => db ? sqliteQuery(sql, args) : (await client.query(sql, args)).rows;
-  const names = ["001_foundation", "002_job_attempts", "003_log_retention", "004_log_trace", "005_span_sources", "006_log_span", "007_error_similarity", "008_token_permissions", "009_job_priority", "010_job_diagnostic", "011_mfa", "012_job_permissions", "013_management_sessions", "014_passwords", "015_collection_scope", "016_management_permissions"];
+  const folder = new URL(`../core/migrations/${db ? "sqlite" : "postgres"}/`, import.meta.url);
+  const names = readdirSync(folder).filter(name => name.endsWith(".sql")).sort();
   try {
     const rows = await query(pool, "SELECT version,checksum FROM schema_migrations ORDER BY version");
     if (rows.length !== names.length) throw new Error("database migration mismatch");
     for (const [index, row] of rows.entries()) {
-      const path = new URL(`../core/migrations/${db ? "sqlite" : "postgres"}/${names[index]}.sql`, import.meta.url);
+      const path = new URL(names[index], folder);
       if (Number(row.version) !== index + 1 || row.checksum !== createHash("sha256").update(readFileSync(path)).digest("hex")) throw new Error("database migration mismatch");
     }
   } catch (error) { if (db) db.close(); else await pool.end(); throw error; }

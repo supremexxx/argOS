@@ -108,7 +108,24 @@ func TestInitCommand(t *testing.T) {
 	if err = command(&out, "", "environment-list", "-project", created.Project); err != nil || !strings.Contains(out.String(), staging.ID) {
 		t.Fatal("environment list", out.String(), err)
 	}
-	for _, incomplete := range []string{"project-create", "project-list", "environment-create", "environment-list"} {
+	out.Reset()
+	if err = command(&out, "", "member-assign", "-project", instance.Project, "-login", "dev@example.test", "-role", "developer"); err != nil || !strings.Contains(out.String(), "issues.triage") {
+		t.Fatal("member assignment", out.String(), err)
+	}
+	out.Reset()
+	if err = command(&out, "", "member-list", "-project", instance.Project); err != nil || !strings.Contains(out.String(), "dev@example.test") {
+		t.Fatal("member list", out.String(), err)
+	}
+	if err = command(&out, "", "member-remove", "-project", instance.Project, "-login", "dev@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err = command(&out, "", "member-remove", "-project", instance.Project, "-login", "owner@example.test"); err == nil || !strings.Contains(err.Error(), "conflict") {
+		t.Fatal("last owner", err)
+	}
+	if err = command(&out, "", "member-assign", "-project", instance.Project, "-login", "dev@example.test", "-role", "root"); err == nil {
+		t.Fatal("unknown role accepted")
+	}
+	for _, incomplete := range []string{"project-create", "project-list", "environment-create", "environment-list", "member-assign", "member-remove", "member-list"} {
 		if err = command(&out, "", incomplete); err == nil {
 			t.Fatal("missing flags accepted", incomplete)
 		}

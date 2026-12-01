@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/supremexxx/argOS/core/migrations"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,7 +49,7 @@ func TestSQLiteExecutableStartup(t *testing.T) {
 	for {
 		var count int
 		err = db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count)
-		if err == nil && count == 16 {
+		if err == nil && count == migrations.Latest {
 			break
 		}
 		select {

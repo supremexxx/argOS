@@ -14,11 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
 	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/supremexxx/argOS/core/internal/authorization"
 	"github.com/supremexxx/argOS/core/internal/identity"
 	"github.com/supremexxx/argOS/core/internal/platform"
 	"github.com/supremexxx/argOS/core/internal/storage/sqlstore"
@@ -27,17 +29,54 @@ import (
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-const usage = "expected init, project-create, project-list, environment-create, environment-list, create, list, revoke, collection-create, collection-list, collection-revoke, mfa-enroll, mfa-reset or password-set"
+// required lists, per operation, the flags that must be present and well formed.
+var required = map[string][]string{
+	"init":               {"organization-name", "project-slug", "environment-name", "login"},
+	"project-create":     {"organization", "user", "project-slug", "environment-name"},
+	"project-list":       {"organization"},
+	"environment-create": {"project", "environment-name"},
+	"environment-list":   {"project"},
+	"member-assign":      {"project", "login", "role"},
+	"member-remove":      {"project", "login"},
+	"member-list":        {"project"},
+	"create":             {"project", "user"},
+	"list":               {"project", "user"},
+	"revoke":             {"project", "token-id"},
+	"mfa-enroll":         {"organization", "user"},
+	"mfa-reset":          {"organization", "user"},
+	"password-set":       {"user"},
+	"collection-create":  {"project", "environment"},
+	"collection-list":    {"project"},
+	"collection-revoke":  {"project", "token-id"},
+}
+
+func usage() error {
+	operations := make([]string, 0, len(required))
+	for operation := range required {
+		operations = append(operations, operation)
+	}
+	sort.Strings(operations)
+	return errors.New("expected one of " + strings.Join(operations, ", "))
+}
+
+func validFlag(name, value string) bool {
+	switch name {
+	case "organization-name", "project-slug", "environment-name", "role":
+		return sqlstore.ValidLabel(value)
+	case "login":
+		return sqlstore.ValidLogin(value)
+	default:
+		return uuid.MatchString(value)
+	}
+}
 
 func run(ctx context.Context, args []string, getenv func(string) string, output io.Writer, input io.Reader, uid int) error {
 	if len(args) == 0 {
-		return errors.New(usage)
+		return usage()
 	}
 	operation := args[0]
-	switch operation {
-	case "init", "project-create", "project-list", "environment-create", "environment-list", "create", "list", "revoke", "mfa-enroll", "mfa-reset", "password-set", "collection-create", "collection-list", "collection-revoke":
-	default:
-		return errors.New(usage)
+	if required[operation] == nil {
+		return usage()
 	}
 	flags := flag.NewFlagSet("argos-token "+operation, flag.ContinueOnError)
 	engine := flags.String("engine", "", "sqlite3 or postgres")
@@ -52,34 +91,20 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	orgName := flags.String("organization-name", "", "name of the first organization")
 	slug := flags.String("project-slug", "", "slug of the new project")
 	environmentName := flags.String("environment-name", "", "name of the new environment")
-	login := flags.String("login", "", "lowercase login of the first owner")
+	login := flags.String("login", "", "lowercase login of a member")
+	role := flags.String("role", "", "viewer, developer, project_admin or organization_owner")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	spec := sqlstore.InstanceSpec{Organization: *orgName, Project: *slug, Environment: *environmentName, Owner: *login}
-	if operation == "init" {
-		if flags.NArg() != 0 || spec.Validate() != nil {
-			return errors.New("organization name, project slug, environment name and lowercase owner login required")
-		}
-	} else if operation == "project-create" {
-		if flags.NArg() != 0 || !uuid.MatchString(*org) || !uuid.MatchString(*user) || !sqlstore.ValidLabel(*slug) || !sqlstore.ValidLabel(*environmentName) {
-			return errors.New("organization and owner UUIDs, project slug and environment name required")
-		}
-	} else if operation == "project-list" {
-		if flags.NArg() != 0 || !uuid.MatchString(*org) {
-			return errors.New("organization UUID required")
-		}
-	} else if operation == "environment-create" {
-		if flags.NArg() != 0 || !uuid.MatchString(*project) || !sqlstore.ValidLabel(*environmentName) {
-			return errors.New("project UUID and environment name required")
-		}
-	} else if operation == "environment-list" {
-		if flags.NArg() != 0 || !uuid.MatchString(*project) {
-			return errors.New("project UUID required")
-		}
-	} else if flags.NArg() != 0 || (operation != "mfa-enroll" && operation != "mfa-reset" && operation != "password-set" && !uuid.MatchString(*project)) || ((operation == "mfa-enroll" || operation == "mfa-reset") && !uuid.MatchString(*org)) || (operation != "revoke" && operation != "collection-create" && operation != "collection-list" && operation != "collection-revoke" && !uuid.MatchString(*user)) || ((operation == "revoke" || operation == "collection-revoke") && !uuid.MatchString(*tokenID)) || (operation == "collection-create" && !uuid.MatchString(*environment)) {
-		return errors.New("valid project and member or token UUID required")
+	if flags.NArg() != 0 {
+		return errors.New("unexpected argument")
 	}
+	for _, name := range required[operation] {
+		if !validFlag(name, flags.Lookup(name).Value.String()) {
+			return fmt.Errorf("%s requires a valid -%s", operation, strings.Join(required[operation], ", -"))
+		}
+	}
+	spec := sqlstore.InstanceSpec{Organization: *orgName, Project: *slug, Environment: *environmentName, Owner: *login}
 	var expires time.Time
 	var err error
 	if operation == "create" || operation == "collection-create" {
@@ -179,6 +204,28 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 		}
 		if err = json.NewEncoder(output).Encode(result); err != nil {
 			return errors.New("output failed after the operation; list the resources to check it")
+		}
+		return nil
+	case "member-assign", "member-remove", "member-list":
+		members, err := sqlstore.NewMembers(db)
+		if err != nil {
+			return err
+		}
+		var result any
+		switch operation {
+		case "member-assign":
+			result, err = members.Assign(ctx, platform.Project(*project), *login, authorization.Role(*role), actor)
+		case "member-remove":
+			err = members.Remove(ctx, platform.Project(*project), *login, actor)
+			result = map[string]string{"login": *login, "status": "removed"}
+		default:
+			result, err = members.List(ctx, platform.Project(*project), 1000)
+		}
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", operation, platform.Public(err))
+		}
+		if err = json.NewEncoder(output).Encode(result); err != nil {
+			return errors.New("output failed after the operation; list the members to check it")
 		}
 		return nil
 	case "collection-create":
