@@ -1,0 +1,299 @@
+// SDK-002 shared vectors. Inputs and hand-written expectations live here; the
+// exact outputs come from the reference contracts. `npm run vectors:sdk` writes
+// the files that every SDK reads in its own tests.
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+import { planDelivery } from "./acknowledgment.mjs";
+import { createPrivacyPolicy, filterForPersistence } from "./privacy.mjs";
+
+export const vectorsDirectory = new URL("../../fixtures/v1/sdk/", import.meta.url);
+export const canary = "SYNTHETIC_PRIVATE_CANARY";
+
+const uuid = suffix => "00000000-0000-4000-8000-" + String(suffix).padStart(12, "0");
+const frame = { function: "demo", line: 12 };
+
+const error = {
+  schema_version: "1.0", event_id: uuid(1), event_type: "error.handled", timestamp: "2026-12-01T10:00:00.000Z",
+  application: { id: "example.test", release: "1.0", build: "1", platform: "ios", environment: "test" },
+  sdk: { name: "synthetic", version: "1.0" },
+  payload: { type: "DemoError", message: canary, handled: true, causes: [], frames: [frame] }
+};
+const log = { ...error, event_type: "log.entry", severity: "info", payload: { category: "app", message: canary } };
+const catalog = {
+  "application.id": ["example.test"], "application.release": ["1.0"], "application.build": ["1"],
+  "application.platform": ["ios"], "application.environment": ["test"],
+  "sdk.name": ["synthetic"], "sdk.version": ["1.0"],
+  "payload.type": ["DemoError"], "payload.category": ["app"], "payload.frames[].function": ["demo", "café"],
+  "payload.frames[].file": ["Demo/Cart.swift"], "payload.frames[].module": ["Demo"],
+  "payload.causes[].type": ["CauseError"], "payload.causes[].frames[].function": ["demo"],
+  "attributes.phase": ["read"], "attributes.source": ["cache"], "attributes.reason": ["timeout"],
+  "breadcrumbs[].name": ["open", "close"]
+};
+
+function privacyCases() {
+  const cases = [];
+  const add = (name, event, kept, options = {}) => cases.push({
+    name, family: options.family ?? "error", catalog: options.catalog ?? catalog, event, kept
+  });
+  const keep = (name, event, options) => add(name, event, true, options);
+  const refuse = (name, event, options) => add(name, event, false, options);
+  const top = changes => ({ ...error, ...changes });
+  const payload = changes => top({ payload: { ...error.payload, ...changes } });
+  const without = (object, key) => Object.fromEntries(Object.entries(object).filter(([name]) => name !== key));
+
+  keep("listed values survive", error);
+  keep("an empty catalog redacts every label", error, { catalog: {} });
+  keep("unlisted and unknown data is removed", top({
+    installation_id: uuid(2), device: { hardware_id: canary, gps: canary }, extra: null, user: canary,
+    application: { ...error.application, user: canary }, sdk: { ...error.sdk, token: canary },
+    attributes: { phase: "read", source: canary, reason: "timeout", email: canary, token: canary },
+    breadcrumbs: [{ name: "open", form: canary }, { name: canary }, { message: canary }, { name: 7 }, { name: "close" }],
+    payload: {
+      ...error.payload, password: canary, headers: { authorization: canary }, type: canary,
+      frames: [{ function: canary, file: canary, module: canary, raw: canary, locals: { secret: canary }, line: 3, column: 9 }, { function: "demo", file: "Demo/Cart.swift", module: "Demo" }],
+      causes: [{ type: canary, message: canary, frames: [{ file: canary }], context: canary }, { type: "CauseError", frames: [frame] }, { type: "CauseError" }]
+    }
+  }));
+  keep("attributes of another type are dropped", top({ attributes: { phase: 1, source: true, reason: null } }));
+  keep("hexadecimal addresses survive, other text does not", payload({ frames: [
+    { address: "0x10" }, { address: "0X00000001a2B3c4D5" }, { address: "0x00000000000000001" }, { address: canary }, { address: "0x10\n" }
+  ] }));
+  keep("catalog matching ignores nothing: spaces", payload({ type: "DemoError ", frames: [{ function: " demo" }] }));
+  keep("catalog matching ignores nothing: composed accents", payload({ frames: [{ function: "café" }] }));
+  keep("catalog matching ignores nothing: decomposed accents", payload({ frames: [{ function: "cafe\u0301" }] }));
+  keep("unhandled exception", { ...payload({ handled: false }), event_type: "error.exception" });
+  keep("maximum frame count", payload({ frames: Array.from({ length: 256 }, () => frame) }));
+  keep("maximum breadcrumb count", top({ breadcrumbs: Array.from({ length: 100 }, () => ({ name: "open" })) }));
+  keep("optional correlation fields", top({
+    schema_version: "1.7", event_id: "0000000A-0000-4000-8000-00000000000B", sequence: "18446744073709551615",
+    severity: "fatal", session_id: uuid(3), trace_id: "0123456789abcdef0123456789abcdef", span_id: "0123456789abcdef"
+  }));
+  keep("offset written as +00:00", top({ timestamp: "2026-12-01T10:00:00+00:00" }));
+  keep("leap day", top({ timestamp: "2028-02-29T23:59:59.123456789Z" }));
+  keep("leap second", top({ timestamp: "2026-12-31T23:59:60Z" }));
+  keep("log entry", log, { family: "log" });
+  keep("log entry with an unlisted category", { ...log, payload: { category: canary, message: canary, context: canary } }, { family: "log" });
+
+  refuse("unknown type in a known family", top({ event_type: "error.unknown" }));
+  refuse("unknown family", top({ event_type: "metrics.value" }));
+  refuse("type that is not text", top({ event_type: 7 }));
+  refuse("type that is too long", top({ event_type: "error." + "x".repeat(64) }));
+  refuse("handled error marked unhandled", payload({ handled: false }));
+  refuse("handled written as text", payload({ handled: "true" }));
+  for (const key of ["schema_version", "event_id", "timestamp", "application", "sdk", "payload"]) refuse("missing " + key, without(error, key));
+  for (const key of ["type", "message", "handled", "frames", "causes"]) refuse("missing payload " + key, top({ payload: without(error.payload, key) }));
+  refuse("missing application build", top({ application: without(error.application, "build") }));
+  refuse("null optional field", top({ session_id: null }));
+  refuse("null message", payload({ message: null }));
+  refuse("numeric message", payload({ message: 1 }));
+  refuse("payload as text", top({ payload: canary }));
+  refuse("payload as a list", top({ payload: [error.payload] }));
+  refuse("frames as an object", payload({ frames: {} }));
+  refuse("frame without a location", payload({ frames: [{ line: 1 }] }));
+  refuse("frame as text", payload({ frames: [canary] }));
+  refuse("negative line", payload({ frames: [{ function: "demo", line: -1 }] }));
+  refuse("fractional line", payload({ frames: [{ function: "demo", line: 1.5 }] }));
+  refuse("line as text", payload({ frames: [{ function: "demo", line: canary }] }));
+  refuse("column as an object", payload({ frames: [{ function: "demo", column: {} }] }));
+  refuse("too many frames", payload({ frames: Array.from({ length: 257 }, () => frame) }));
+  refuse("cause without a type", payload({ causes: [{ message: canary }] }));
+  refuse("catalog value that breaks the schema", top({ application: { ...error.application, id: "" } }), { catalog: { ...catalog, "application.id": [""] } });
+  refuse("attributes as a list", top({ attributes: [] }));
+  refuse("null attributes", top({ attributes: null }));
+  refuse("breadcrumbs as an object", top({ breadcrumbs: {} }));
+  refuse("breadcrumb as text", top({ breadcrumbs: [canary] }));
+  refuse("null breadcrumb", top({ breadcrumbs: [null] }));
+  refuse("too many breadcrumbs", top({ breadcrumbs: Array.from({ length: 101 }, () => ({ name: "open" })) }));
+  for (const [name, value] of [
+    ["unsupported major version", "2.0"], ["padded minor version", "1.01"], ["version with a line break", "1.0\n"]
+  ]) refuse(name, top({ schema_version: value }));
+  for (const [name, value] of [
+    ["identifier with a prefix", "urn:uuid:" + uuid(1)], ["identifier that is not hexadecimal", uuid(1).replace("4000", "400g")],
+    ["identifier with a line break", uuid(1) + "\n"], ["identifier as text", canary]
+  ]) refuse(name, top({ event_id: value }));
+  for (const [name, value] of [
+    ["date that does not exist", "2026-02-29T00:00:00Z"], ["thirteenth month", "2026-13-01T00:00:00Z"],
+    ["hour out of range", "2026-12-01T24:00:00Z"], ["second out of range", "2026-12-01T12:00:60Z"],
+    ["other offset", "2026-12-01T10:00:00+01:00"], ["lowercase separator", "2026-12-01t10:00:00Z"],
+    ["empty fraction", "2026-12-01T10:00:00.Z"], ["timestamp with a line break", "2026-12-01T10:00:00Z\n"]
+  ]) refuse(name, top({ timestamp: value }));
+  refuse("sequence beyond 64 bits", top({ sequence: "18446744073709551616" }));
+  refuse("sequence with a leading zero", top({ sequence: "01" }));
+  refuse("sequence as a number", top({ sequence: 1 }));
+  refuse("unknown severity", top({ severity: "verbose" }));
+  refuse("session that is not an identifier", top({ session_id: canary }));
+  refuse("zero trace", top({ trace_id: "0".repeat(32) }));
+  refuse("uppercase trace", top({ trace_id: "0123456789ABCDEF0123456789ABCDEF" }));
+  refuse("short span", top({ span_id: "0123" }));
+  refuse("log without severity", without(log, "severity"), { family: "log" });
+  refuse("log without a category", { ...log, payload: { message: canary } }, { family: "log" });
+  refuse("log without a message", { ...log, payload: { category: "app" } }, { family: "log" });
+
+  return cases;
+}
+
+export function privacyVectors() {
+  return { cases: privacyCases().map(({ kept, ...vector }) => {
+    // Round-trip through JSON so that the vector is exactly what an SDK reads.
+    const event = JSON.parse(JSON.stringify(vector.event));
+    const expected = filterForPersistence(event, createPrivacyPolicy(vector.catalog));
+    assert.equal(expected !== null, kept, "privacy expectation: " + vector.name);
+    return { ...vector, event, expected };
+  }) };
+}
+
+const now = Date.parse("2026-12-01T10:00:00Z");
+const week = 7 * 24 * 3600_000;
+const envelope = uuid(900);
+const entries = (count, queuedAt = now) => Array.from({ length: count }, (_, index) => ({ event_id: uuid(index + 1), queuedAt }));
+const accepted = n => ({ event_id: uuid(n), status: "accepted", durable: true });
+const ackText = (results, header = {}) => JSON.stringify({ envelope_id: envelope, results, ...header });
+
+// `want` lists, per snapshot entry, the action and its code when it has one.
+function deliveryCases() {
+  const cases = [];
+  const add = (name, want, { list = entries(1), envelopeId = envelope, response, attempt = 0, at = now, random = 1 } = {}) =>
+    cases.push({ name, snapshot: { envelopeId, entries: list }, response: response ?? null, attempt, now: at, random, want });
+  const ok = (body, extra = {}) => ({ status: 200, body, ...extra });
+  const status = (code, retryAfter) => ({ status: code, body: "", ...(retryAfter === undefined ? {} : { retryAfter }) });
+  const retried = (name, body) => add(name, ["retry"], { response: ok(body) });
+
+  add("mixed rows are applied by identifier", ["ack:accepted", "ack:duplicate", "loss:invalid_event", "retry", "retry"], {
+    list: entries(5),
+    response: ok(ackText([
+      { event_id: uuid(3), status: "rejected_permanent", code: "invalid_event" }, accepted(1),
+      { event_id: uuid(4), status: "retryable" }, { event_id: uuid(2), status: "duplicate", durable: true }
+    ]))
+  });
+  add("every permanent code", ["loss:id_conflict", "loss:invalid_event", "loss:oversize"], {
+    list: entries(3),
+    response: ok(ackText(["id_conflict", "invalid_event", "oversize"].map((code, i) => ({ event_id: uuid(i + 1), status: "rejected_permanent", code }))))
+  });
+  add("unknown header fields are allowed", ["ack:accepted"], { response: ok(ackText([accepted(1)], { server: "x" })) });
+  add("surrounding whitespace and escapes", ["ack:accepted"], { response: ok(" \r\n\t" + ackText([accepted(1)]).replace("accepted", "accept\\u0065d") + "\n") });
+  add("unpaired surrogate in an ignored value", ["ack:accepted"], { response: ok(ackText([accepted(1)]).slice(0, -1) + ",\"note\":\"\\ud800\"}") });
+  add("ten levels of nesting", ["ack:accepted"], { response: ok(ackText([accepted(1)]).slice(0, -1) + ",\"note\":" + "[".repeat(9) + "]".repeat(9) + "}") });
+  add("body of exactly 64 KiB", ["ack:accepted"], { response: ok(ackText([accepted(1)]), { pad: 64 * 1024 - ackText([accepted(1)]).length }) });
+  add("rows outside the snapshot have no effect", ["ack:accepted"], { response: ok(ackText([accepted(2), accepted(1)])) });
+  add("invalid rows do not affect valid ones", ["ack:accepted", "retry"], { list: entries(2), response: ok(ackText([null, 7, "x", {}, { event_id: 5 }, accepted(1)])) });
+
+  for (const [name, row] of [
+    ["accepted without durability", { event_id: uuid(1), status: "accepted" }],
+    ["accepted with durability false", { event_id: uuid(1), status: "accepted", durable: false }],
+    ["accepted with a code", { ...accepted(1), code: "oversize" }],
+    ["unknown row field", { ...accepted(1), note: "x" }],
+    ["unknown status", { event_id: uuid(1), status: "stored", durable: true }],
+    ["row without a status", { event_id: uuid(1), durable: true }],
+    ["rejection without a code", { event_id: uuid(1), status: "rejected_permanent" }],
+    ["rejection with an unknown code", { event_id: uuid(1), status: "rejected_permanent", code: "quota" }],
+    ["rejection marked durable", { event_id: uuid(1), status: "rejected_permanent", code: "oversize", durable: true }],
+    ["retryable row", { event_id: uuid(1), status: "retryable" }],
+    ["retryable row marked durable", { event_id: uuid(1), status: "retryable", durable: true }],
+    ["row for another identifier", accepted(2)]
+  ]) retried(name, ackText([row]));
+
+  retried("repeated identical rows", ackText([accepted(1), accepted(1)]));
+  retried("repeated rows, the first invalid", ackText([{ event_id: uuid(1), status: "x" }, accepted(1)]));
+  retried("three rows for one identifier", ackText([accepted(1), accepted(1), accepted(1)]));
+  add("identifier in another case", ["retry"], {
+    list: [{ event_id: "0000000a-0000-4000-8000-00000000000b", queuedAt: now }],
+    response: ok(ackText([{ event_id: "0000000A-0000-4000-8000-00000000000B", status: "accepted", durable: true }]))
+  });
+  retried("another envelope", JSON.stringify({ envelope_id: uuid(901), results: [accepted(1)] }));
+  retried("missing envelope", JSON.stringify({ results: [accepted(1)] }));
+  retried("missing results", JSON.stringify({ envelope_id: envelope }));
+  retried("results as an object", JSON.stringify({ envelope_id: envelope, results: {} }));
+  retried("too many rows", ackText(Array.from({ length: 101 }, (_, i) => accepted(i + 1))));
+  retried("list instead of an object", JSON.stringify([ackText([accepted(1)])]));
+  retried("empty body", "");
+  retried("truncated body", ackText([accepted(1)]).slice(0, -2));
+  retried("trailing text", ackText([accepted(1)]) + "x");
+  retried("byte order mark", String.fromCharCode(0xfeff) + ackText([accepted(1)]));
+  retried("duplicate header key", ackText([accepted(1)]).replace("{", "{\"envelope_id\":\"" + envelope + "\","));
+  retried("duplicate key written with an escape", ackText([accepted(1)]).replace("{", "{\"envelope\\u005fid\":\"" + envelope + "\","));
+  retried("duplicate row key", ackText([accepted(1)]).replace("\"durable\":true", "\"durable\":true,\"durable\":true"));
+  retried("unpaired surrogate in a key", ackText([accepted(1)]).slice(0, -1) + ",\"\\ud800\":1}");
+  retried("number out of range", ackText([accepted(1)]).slice(0, -1) + ",\"note\":1e999}");
+  retried("leading zero", ackText([accepted(1)]).slice(0, -1) + ",\"note\":01}");
+  retried("raw control character", ackText([accepted(1)]).slice(0, -1) + ",\"note\":\"\t\"}");
+  retried("trailing comma", ackText([accepted(1)]).slice(0, -1) + ",}");
+  retried("eleven levels of nesting", ackText([accepted(1)]).slice(0, -1) + ",\"note\":" + "[".repeat(10) + "]".repeat(10) + "}");
+  add("body over 64 KiB", ["retry"], { response: ok(ackText([accepted(1)]), { pad: 64 * 1024 - ackText([accepted(1)]).length + 1 }) });
+
+  add("network failure", ["retry", "retry"], { list: entries(2) });
+  for (const code of [400, 422]) add("status " + code, ["isolate", "isolate"], { list: entries(2), response: status(code) });
+  for (const code of [401, 403]) add("status " + code, ["suspend_key"], { response: status(code) });
+  add("status 413 splits a batch", ["split", "split", "split"], { list: entries(3), response: status(413) });
+  add("status 413 on one event", ["loss:oversize"], { response: status(413) });
+  add("status 415", ["check_encoding"], { response: status(415) });
+  for (const code of [429, 500, 502, 503, 504, 599]) add("status " + code, ["retry"], { response: status(code) });
+  for (const code of [201, 204, 301, 302, 404, 600]) add("status " + code, ["hold"], { response: status(code) });
+  add("an acknowledgment body outside 200 is ignored", ["retry"], { response: { status: 503, body: ackText([accepted(1)]) } });
+
+  for (const [attempt, random] of [[0, 0], [0, 1], [0, 0.3], [1, 0.5], [7, 0.999], [8, 1], [9, 0], [1000, 1]]) {
+    add("backoff at attempt " + attempt + " with sample " + random, ["retry"], { attempt, random });
+  }
+  for (const [name, header, code = 429] of [
+    ["longer than the backoff", "120"], ["shorter than the backoff", "1"], ["with spaces", "  120 "],
+    ["beyond the backoff cap", "3600", 503], ["as a date", "Tue, 01 Dec 2026 10:05:00 GMT", 503],
+    ["as a past date", "Tue, 01 Dec 2026 09:00:00 GMT"], ["with a wrong weekday", "Mon, 01 Dec 2026 10:05:00 GMT"],
+    ["with an impossible date", "Tue, 31 Nov 2026 10:05:00 GMT"], ["in another date format", "2026-12-01T10:05:00Z"],
+    ["negative", "-5"], ["fractional", "1.5"], ["as text", "soon"], ["empty", ""], ["ignored on another status", "120", 500]
+  ]) add("Retry-After " + name, ["retry"], { response: status(code, header) });
+  for (const [name, header] of [["beyond retention", "604800"], ["with too many digits", "9".repeat(30)]]) {
+    add("Retry-After " + name, ["await_expiry"], { response: status(429, header) });
+  }
+
+  const old = entries(1, now - week);
+  for (const code of [400, 401, 413, 415, 429, 302]) add("expired entry at status " + code, [code === 413 ? "loss:oversize" : "loss:retention_expired"], { list: old, response: status(code) });
+  add("expired entry offline", ["loss:retention_expired"], { list: old });
+  add("acknowledgment wins over expiry", ["ack:accepted"], { list: old, response: ok(ackText([accepted(1)])) });
+  add("retry scheduled past expiry", ["await_expiry"], { list: entries(1, now - week + 1000) });
+  add("retry just before expiry", ["retry"], { list: entries(1, now - week + 2001) });
+  add("retry exactly at expiry", ["await_expiry"], { list: entries(1, now - week + 2000) });
+  add("repeated entry in the snapshot", ["isolate", "isolate"], { list: [...entries(1), ...entries(1)], response: ok(ackText([accepted(1)])) });
+
+  const invalid = (name, options) => add(name, "invalid_snapshot", options);
+  invalid("envelope that is not an identifier", { envelopeId: "x" });
+  invalid("empty snapshot", { list: [] });
+  invalid("oversized snapshot", { list: entries(101) });
+  invalid("entry that is not an identifier", { list: [{ event_id: "x", queuedAt: now }] });
+  invalid("negative attempt", { attempt: -1 });
+  add("jitter above one", "invalid_jitter", { random: 1.5 });
+  add("negative jitter", "invalid_jitter", { random: -0.1 });
+
+  return cases;
+}
+
+export function deliveryVectors() {
+  return { cases: deliveryCases().map(({ want, ...vector }) => {
+    const { response } = vector;
+    const input = response ? {
+      status: response.status, retryAfter: response.retryAfter,
+      body: new TextEncoder().encode(response.body + " ".repeat(response.pad ?? 0))
+    } : {};
+    let plan;
+    try {
+      plan = planDelivery(vector.snapshot, input, { attempt: vector.attempt, now: vector.now, random: () => vector.random });
+    } catch (failure) {
+      assert.equal(failure.message, want, "delivery expectation: " + vector.name);
+      return { ...vector, error: failure.message };
+    }
+    const actions = plan.decisions.map(({ action, code }) => code ? action + ":" + code : action);
+    assert.deepEqual(actions, want, "delivery expectation: " + vector.name);
+    return { ...vector, expected: plan };
+  }) };
+}
+
+export const vectorFiles = Object.freeze({ "privacy.json": privacyVectors, "delivery.json": deliveryVectors });
+
+// One case per line keeps reviews readable.
+export const serialize = ({ cases }) => "{\"cases\":[\n" + cases.map(vector => JSON.stringify(vector)).join(",\n") + "\n]}\n";
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  await mkdir(vectorsDirectory, { recursive: true });
+  for (const [name, build] of Object.entries(vectorFiles)) {
+    await writeFile(new URL(name, vectorsDirectory), serialize(build()));
+  }
+}

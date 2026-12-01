@@ -1,0 +1,25 @@
+/// The labels allowed through the privacy filter, listed by field path as in
+/// the protocol privacy contract. Values come from reviewed build constants;
+/// never learn them from captured data.
+struct PrivacyCatalog: Sendable {
+    static let valuesPerPath = 100
+    static let bytesPerValue = 128
+
+    private let allowed: [String: Set<[UInt8]>]
+
+    init(_ values: [String: [String]] = [:]) throws {
+        var allowed: [String: Set<[UInt8]>] = [:]
+        for (path, labels) in values {
+            guard labels.count <= Self.valuesPerPath, labels.allSatisfy({ $0.utf8.count <= Self.bytesPerValue }) else {
+                throw ArgosConfigurationError.invalidCatalog(path: path)
+            }
+            allowed[path] = Set(labels.map { Array($0.utf8) })
+        }
+        self.allowed = allowed
+    }
+
+    /// Matches the whole value, byte for byte.
+    func allows(_ path: String, _ value: String) -> Bool {
+        allowed[path]?.contains(Array(value.utf8)) == true
+    }
+}
