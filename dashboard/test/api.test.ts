@@ -50,3 +50,19 @@ test("a refused read keeps the session for a new MFA proof", async () => {
   await assert.rejects(api.listIssues(), (error: ApiError) => error.status === 404);
   assert.equal(api.project(), project);
 });
+
+test("remembers the projects that signed in, newest first", async () => {
+  const history = tab();
+  const ids = Array.from({ length: 12 }, (_, index) => `00000000-0000-4000-8000-0000000000${String(index).padStart(2, "0")}`);
+  const target = server(...[...ids, ids[5]].map(() => json({ csrf_token: "t" })), json({}, 401));
+  const api = createApi(tab(), target.send, history);
+  for (const projectId of [...ids, ids[5]]) await api.login({ ...credentials, projectId });
+  await assert.rejects(api.login({ ...credentials, projectId: "refused" }), ApiError);
+  const known = api.projects();
+  assert.deepEqual([known.length, known[0], known[1]], [10, ids[5], ids[11]]);
+  assert.equal(new Set(known).size, 10);
+  assert.ok(![...history.items.values()].join().includes("synthetic"));
+  history.items.set("argos.projects", "not json");
+  assert.deepEqual(api.projects(), []);
+  assert.deepEqual(createApi(tab(), target.send).projects(), []);
+});

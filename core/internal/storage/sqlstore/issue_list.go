@@ -81,18 +81,18 @@ func (s *Store) ListIssues(ctx context.Context, q grouping.IssueQuery) (grouping
 		args = append(args, item.ID)
 		index[item.ID] = i
 	}
-	occurrences, err := s.db.QueryContext(ctx, `SELECT issue_id,event_id,total FROM (SELECT o.issue_id,o.event_id,COUNT(*) OVER (PARTITION BY o.issue_id) AS total,
+	occurrences, err := s.db.QueryContext(ctx, `SELECT ranked.issue_id,ranked.event_id,ranked.total,ranked.event_type,p.body FROM (SELECT o.project_id,o.issue_id,o.event_id,e.event_type,COUNT(*) OVER (PARTITION BY o.issue_id) AS total,
  ROW_NUMBER() OVER (PARTITION BY o.issue_id ORDER BY e.received_at DESC,e.event_id) AS position
  FROM issue_occurrences o JOIN events e ON e.project_id=o.project_id AND e.event_id=o.event_id
- WHERE o.project_id=$1 AND o.issue_id IN (`+strings.Join(marks, ",")+`)) ranked WHERE position=1`, args...)
+ WHERE o.project_id=$1 AND o.issue_id IN (`+strings.Join(marks, ",")+`)) ranked JOIN event_payloads p ON p.project_id=ranked.project_id AND p.event_id=ranked.event_id WHERE ranked.position=1`, args...)
 	if err != nil {
 		return grouping.IssuePage{}, dbError(ctx, err)
 	}
 	defer occurrences.Close()
 	for occurrences.Next() {
-		var id, event string
+		var id, event, kind, body string
 		var total int64
-		if err = occurrences.Scan(&id, &event, &total); err != nil {
+		if err = occurrences.Scan(&id, &event, &total, &kind, &body); err != nil {
 			return grouping.IssuePage{}, dbError(ctx, err)
 		}
 		i, known := index[id]
@@ -100,9 +100,29 @@ func (s *Store) ListIssues(ctx context.Context, q grouping.IssueQuery) (grouping
 			return grouping.IssuePage{}, platform.Internal
 		}
 		page.Issues[i].LatestEvent, page.Issues[i].Occurrences = event, total
+		if q.Describe {
+			page.Issues[i].Type, page.Issues[i].Title = kind, title(body)
+		}
 	}
 	if err = occurrences.Err(); err != nil {
 		return grouping.IssuePage{}, dbError(ctx, err)
 	}
 	return page, nil
+}
+
+// title is the filtered error type of an event, or its crash category.
+func title(body string) string {
+	var event struct {
+		Payload struct {
+			Type     string `json:"type"`
+			Category string `json:"category"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal([]byte(body), &event) != nil {
+		return ""
+	}
+	if event.Payload.Type != "" {
+		return event.Payload.Type
+	}
+	return event.Payload.Category
 }
