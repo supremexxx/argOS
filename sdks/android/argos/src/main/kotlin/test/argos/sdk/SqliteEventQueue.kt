@@ -49,7 +49,7 @@ internal class SqliteEventQueue(
         database = null
     }
 
-    override fun commit(events: List<PendingEvent>, session: SessionUpdate): Boolean {
+    override fun commit(events: List<PendingEvent>, session: SessionUpdate, notes: Map<String, String>): Boolean {
         var held = true
         recovering {
             transaction {
@@ -63,6 +63,9 @@ internal class SqliteEventQueue(
                     }
                 }
                 if (session is SessionUpdate.Save) store(session.record)
+                for ((name, value) in notes) {
+                    opened().execSQL("INSERT OR REPLACE INTO notes (name, value) VALUES (?, ?)", arrayOf<Any>(name, value))
+                }
             }
         }
         reload()
@@ -97,6 +100,10 @@ internal class SqliteEventQueue(
             "INSERT INTO session (id, last_activity, background_since, crashed) VALUES (?, ?, ?, ?)",
             arrayOf<Any?>(record.id, record.lastActivity, record.backgroundSince, if (record.crashed) 1 else 0),
         )
+    }
+
+    override fun note(name: String): String? = recovering {
+        rows("SELECT value FROM notes WHERE name = ?", arrayOf(name)) { it.getString(0) }.firstOrNull()
     }
 
     override fun session(): SessionRecord? = recovering {
@@ -187,6 +194,7 @@ internal class SqliteEventQueue(
         transaction {
             opened().execSQL("DELETE FROM events")
             opened().execSQL("DELETE FROM session")
+            opened().execSQL("DELETE FROM notes")
         }
         reload()
         delete(marker)
@@ -229,6 +237,7 @@ internal class SqliteEventQueue(
                 "CREATE TABLE IF NOT EXISTS session (id TEXT NOT NULL, last_activity INTEGER NOT NULL, " +
                     "background_since INTEGER, crashed INTEGER NOT NULL)",
             )
+            opened.execSQL("CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
             reload()
         } catch (failure: Exception) {
             close()

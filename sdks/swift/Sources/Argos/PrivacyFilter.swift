@@ -1,7 +1,7 @@
 // Port of `protocol/contracts/v1/privacy.mjs`, checked against the shared
-// vectors. Only the paths described here may reach storage. The error, log,
-// session, lifecycle and navigation families are implemented; every other family
-// is refused.
+// vectors. Only the paths described here may reach storage. The error, crash,
+// log, session, lifecycle and navigation families are implemented; every other
+// family is refused.
 
 enum PrivacyFilter {
     static let marker = "[redacted]"
@@ -28,8 +28,15 @@ enum PrivacyFilter {
         ("type", .label), ("message", .hidden), ("handled", .checked), ("frames", .list(frame)),
         ("causes", .list(.object([("type", .label), ("message", .hidden), ("frames", .list(frame))])))
     ])
+    private static let crash = Rule.object([
+        ("category", .label), ("source", .label), ("confidence", .checked),
+        ("threads", .list(.object([("id", .label), ("frames", .list(frame))]))),
+        ("modules", .list(.object([("name", .label), ("build_id", .label)])))
+    ])
+    private static let buildIDPath = "payload.modules[].build_id"
     private static let families: [String: Rule] = [
         "error": error,
+        "crash": crash,
         "log": .object([("category", .label), ("message", .hidden)]),
         "session": .object([("state", .checked), ("end_reason", .label)]),
         "lifecycle": .object([("transition", .checked)]),
@@ -124,6 +131,7 @@ enum PrivacyFilter {
         case .label, .hidden, .address:
             guard let text = input.string else { throw Refusal() }
             if case .label = rule, catalog.allows(path, text) { return input }
+            if path == buildIDPath, catalog.allows("build_ids", "hex"), Formats.isBuildID(text) { return input }
             if case .address = rule, Formats.isAddress(text) { return input }
             return .string(marker)
         }

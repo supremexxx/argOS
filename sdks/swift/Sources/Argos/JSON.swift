@@ -144,9 +144,12 @@ extension JSONValue {
     /// keys, unpaired surrogates in keys, numbers out of range, nesting beyond
     /// `maximumDepth` and trailing text all give `nil`. An unpaired surrogate in
     /// a string value becomes U+FFFD, as `String` cannot hold it.
-    static func parse(_ bytes: [UInt8]) -> JSONValue? {
+    static func parse(_ bytes: [UInt8]) -> JSONValue? { parse(bytes, maximumDepth: maximumDepth) }
+
+    /// The same with another limit of nesting, for a caller whose stack bears it.
+    static func parse(_ bytes: [UInt8], maximumDepth: Int) -> JSONValue? {
         guard String(decoding: bytes, as: UTF8.self).utf8.elementsEqual(bytes) else { return nil }
-        var reader = Reader(bytes: bytes)
+        var reader = Reader(bytes: bytes, maximumDepth: maximumDepth)
         reader.skipSpace()
         guard let value = reader.value(depth: 1) else { return nil }
         reader.skipSpace()
@@ -155,6 +158,7 @@ extension JSONValue {
 
     private struct Reader {
         let bytes: [UInt8]
+        let maximumDepth: Int
         var position = 0
 
         func peek() -> UInt8? { position < bytes.count ? bytes[position] : nil }
@@ -172,11 +176,11 @@ extension JSONValue {
         mutating func value(depth: Int) -> JSONValue? {
             switch peek() {
             case UInt8(ascii: "{"):
-                guard depth <= JSONValue.maximumDepth else { return nil }
+                guard depth <= maximumDepth else { return nil }
                 position += 1
                 return object(depth: depth)
             case UInt8(ascii: "["):
-                guard depth <= JSONValue.maximumDepth else { return nil }
+                guard depth <= maximumDepth else { return nil }
                 position += 1
                 return array(depth: depth)
             case UInt8(ascii: "\""):

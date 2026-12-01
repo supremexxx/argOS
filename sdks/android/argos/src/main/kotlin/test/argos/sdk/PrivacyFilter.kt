@@ -1,9 +1,9 @@
 package test.argos.sdk
 
 // Port of `protocol/contracts/v1/privacy.mjs`, checked against the shared
-// vectors. Only the paths described here may reach storage. The error, log,
-// session, lifecycle and navigation families are implemented; every other family
-// is refused.
+// vectors. Only the paths described here may reach storage. The error, crash,
+// log, session, lifecycle and navigation families are implemented; every other
+// family is refused.
 
 /**
  * The labels allowed through the filter, listed by field path as in the protocol
@@ -12,7 +12,8 @@ package test.argos.sdk
 internal class PrivacyCatalog(values: Map<String, List<String>> = emptyMap()) {
     private val allowed: Map<String, Set<String>> = values.mapValues { (path, labels) ->
         if (labels.size > VALUES_PER_PATH || labels.any { utf8Length(it) > BYTES_PER_VALUE } ||
-            (path == "device" && !DeviceContext.fields.containsAll(labels))
+            (path == "device" && !DeviceContext.fields.containsAll(labels)) ||
+            (path == "build_ids" && labels.any { it != "hex" })
         ) {
             throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_CATALOG, path)
         }
@@ -34,6 +35,7 @@ internal object PrivacyFilter {
     const val MARKER = "[redacted]"
     const val EVENT_BYTES = 256 * 1024
     private const val NODE_LIMIT = 256 * 1024
+    private const val BUILD_ID_PATH = "payload.modules[].build_id"
 
     private sealed class Rule {
         /** A field with a constrained type, checked again on the output. */
@@ -69,6 +71,13 @@ internal object PrivacyFilter {
         "session" to Rule.Fields(listOf("state" to Rule.Checked, "end_reason" to Rule.Label)),
         "lifecycle" to Rule.Fields(listOf("transition" to Rule.Checked)),
         "navigation" to Rule.Fields(listOf("screen" to Rule.Label)),
+        "crash" to Rule.Fields(
+            listOf(
+                "category" to Rule.Label, "source" to Rule.Label, "confidence" to Rule.Checked,
+                "threads" to Rule.Items(Rule.Fields(listOf("id" to Rule.Label, "frames" to Rule.Items(frame)))),
+                "modules" to Rule.Items(Rule.Fields(listOf("name" to Rule.Label, "build_id" to Rule.Label))),
+            ),
+        ),
     )
     private val common: List<Pair<String, Rule>> = listOf(
         "schema_version" to Rule.Checked, "event_id" to Rule.Checked, "event_type" to Rule.Checked,
@@ -118,6 +127,7 @@ internal object PrivacyFilter {
                 Rule.Label, Rule.Hidden, Rule.Address -> {
                     val text = input as? String ?: throw Refusal
                     val kept = (rule == Rule.Label && catalog.allows(path, text)) ||
+                        (path == BUILD_ID_PATH && catalog.allows("build_ids", "hex") && Formats.isBuildId(text)) ||
                         (rule == Rule.Address && Formats.isAddress(text))
                     if (kept) text else MARKER
                 }

@@ -27,6 +27,9 @@ final class Lab: Sendable {
                 "payload.frames[].file": ["ArgosTestLab/Lab.swift"],
                 "payload.frames[].function": ["checkout()"],
                 "payload.frames[].module": ["ArgosTestLab"],
+                // What a crash that MetricKit reports shows of this application.
+                "payload.threads[].frames[].module": ["ArgosTestLab"],
+                "payload.modules[].name": ["ArgosTestLab"],
                 "payload.category": ["checkout"],
                 "payload.screen": ["Checkout"],
                 "breadcrumbs[].name": ["Checkout", "checkout.open"],
@@ -39,7 +42,10 @@ final class Lab: Sendable {
             // Off unless asked, so that a scenario holds only what it captures.
             trackLifecycle: environment["ARGOS_LIFECYCLE"] == "true",
             automaticSessions: environment["ARGOS_LIFECYCLE"] == "true",
-            sessionTimeout: environment["ARGOS_SESSION_TIMEOUT"].flatMap(Double.init) ?? 30 * 60)
+            sessionTimeout: environment["ARGOS_SESSION_TIMEOUT"].flatMap(Double.init) ?? 30 * 60,
+            captureSystemDiagnostics: environment["ARGOS_DIAGNOSTICS"] == "true",
+            detectHangs: environment["ARGOS_HANGS"] == "true",
+            hangThreshold: (environment["ARGOS_HANG_THRESHOLD"].flatMap(Double.init) ?? 5000) / 1000)
         do {
             let client = try ArgosClient(configuration: configuration)
             client.start()
@@ -63,6 +69,17 @@ final class Lab: Sendable {
         client?.captureLog(.warning, Self.privateText, category: "checkout")
     }
 
+    /// Keeps the main thread busy, as a frozen screen would.
+    @MainActor
+    func block(milliseconds: Double = 7000) {
+        Thread.sleep(forTimeInterval: milliseconds / 1000)
+    }
+
+    /// Ends the process with a Swift trap, which only the system reports.
+    func trap() {
+        fatalError(Self.privateText)
+    }
+
     /// Ends the process with an exception nothing catches.
     func raise() {
         DispatchQueue.main.async {
@@ -83,8 +100,8 @@ final class Lab: Sendable {
 }
 
 /// Runs one scenario named by the launch environment, prints the result on a
-/// line of its own and ends the process, except for `hold`, `session` and
-/// `crash`.
+/// line of its own and ends the process, except for `hold`, `session`, `crash`
+/// and `trap`.
 enum Scenario {
     static func run(_ name: String, in lab: Lab, environment: [String: String]) async {
         let count = environment["ARGOS_COUNT"].flatMap(Int.init) ?? 1
@@ -112,9 +129,14 @@ enum Scenario {
             lab.client?.setConsent(false)
             lab.client?.setConsent(true)
             await lab.client?.flush()
+        case "block":
+            await lab.block(milliseconds: environment["ARGOS_BLOCK"].flatMap(Double.init) ?? 7000)
+            await lab.client?.flush()
         case "crash":
             lab.raise()
             return
+        case "trap":
+            lab.trap()
         default:
             break
         }

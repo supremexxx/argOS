@@ -60,7 +60,7 @@ deviceScenarios({
     "application.id": ["argos.testlab"], "application.platform": ["ios"], "sdk.name": ["argos.swift"],
     "payload.type": ["ArgosTestLab.CheckoutError", "TestLabException"],
     "payload.frames[].file": ["ArgosTestLab/Lab.swift"], "payload.frames[].function": ["checkout()"], "payload.frames[].module": ["ArgosTestLab"],
-    "payload.category": ["checkout"]
+    "payload.category": ["checkout", "hang"], "payload.source": ["watchdog"]
   },
   async prepare(work) {
     device = simulator();
@@ -101,6 +101,11 @@ deviceScenarios({
   checkHandled(payload) {
     assert.equal(payload.type, "ArgosTestLab.CheckoutError");
     assert.deepEqual([payload.frames[0].file, payload.frames[0].function], ["ArgosTestLab/Lab.swift", "checkout()"]);
+  },
+  // Without a stack, nothing tells two blocks apart: each is its own incident.
+  async checkHangs(events, issuesOf) {
+    assert.ok(events.every(event => event.payload.threads.length === 0));
+    assert.equal(new Set(await issuesOf(events)).size, events.length);
   },
   checkUncaught(payload) {
     assert.equal(payload.type, "TestLabException");

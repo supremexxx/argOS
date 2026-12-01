@@ -1,5 +1,6 @@
 package test.argos.sdk
 
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -13,6 +14,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -77,6 +79,8 @@ class SqliteQueueTest {
 
     @Test fun keepsTheSession() = QueueContract.keepsTheSessionWithItsEvents(queue(10))
 
+    @Test fun keepsNotes() = QueueContract.keepsNotesUntilAPurge(queue())
+
     @Test fun survivesReopening() {
         val first = queue()
         for (number in 1..3) first.append(queued(number))
@@ -139,6 +143,19 @@ class SqliteQueueTest {
     @Test fun anUnusableDirectoryFails() {
         directory.writeBytes(ByteArray(0))
         assertThrows(Exception::class.java) { queue() }
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+class ExitDiagnosticsTest {
+    @Test fun theSystemAnswersFromAndroid11() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        val source = ExitDiagnostics(context)
+        source.remember(UUID.randomUUID().toString())
+        source.remember(null)
+        // Whatever ended earlier processes of the tests can be read.
+        source.since(0).forEach { assertTrue(it.report().type.startsWith("crash.")) }
+        assertEquals(emptyList<Diagnostic>(), source.since(System.currentTimeMillis() + 1000))
     }
 }
 

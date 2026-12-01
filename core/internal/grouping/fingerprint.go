@@ -14,6 +14,9 @@ type Frame struct {
 	Function string `json:"function"`
 	File     string `json:"file"`
 	Module   string `json:"module"`
+	// Address locates a frame that has no name. It is cleared before a frame
+	// enters a signature of named frames.
+	Address string `json:"address,omitempty"`
 }
 type Cause struct {
 	Type    string  `json:"type"`
@@ -49,6 +52,7 @@ func normalizeFrames(frames []Frame) []Frame {
 		f.Function = normalize(f.Function)
 		f.File = normalize(f.File)
 		f.Module = normalize(f.Module)
+		f.Address = ""
 		if f.Function != "" || f.File != "" || f.Module != "" {
 			out = append(out, f)
 		}

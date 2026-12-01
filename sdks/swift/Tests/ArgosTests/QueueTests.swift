@@ -90,6 +90,22 @@ enum QueueKind: String, CaseIterable, Sendable {
     }
 
     @Test(arguments: QueueKind.allCases)
+    func keepsNotesUntilAPurge(kind: QueueKind) throws {
+        let scratch = Scratch()
+        let queue = try kind.make(scratch)
+        #expect(try queue.note("consent_since") == nil)
+        try queue.commit([queued(1)], session: .keep, notes: ["consent_since": "5", "diagnostics_seen": "a"])
+        try queue.commit([], session: .keep, notes: ["diagnostics_seen": "a b"])
+        queue.close()
+        try queue.open()
+        #expect(try queue.note("consent_since") == "5")
+        #expect(try queue.note("diagnostics_seen") == "a b")
+        try queue.purge()
+        try queue.open()
+        #expect(try queue.note("consent_since") == nil)
+    }
+
+    @Test(arguments: QueueKind.allCases)
     func limitsAndExpires(kind: QueueKind) throws {
         let scratch = Scratch()
         let queue = try kind.make(scratch)

@@ -150,4 +150,6 @@ class MemoryQueueTest {
     @Test fun limitsAndExpires() = QueueContract.limitsAndExpires(MemoryEventQueue())
 
     @Test fun keepsTheSession() = QueueContract.keepsTheSessionWithItsEvents(MemoryEventQueue(10))
+
+    @Test fun keepsNotes() = QueueContract.keepsNotesUntilAPurge(MemoryEventQueue())
 }

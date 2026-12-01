@@ -199,6 +199,14 @@ export function deviceScenarios(driver) {
     driver.install();
     driver.reach(port);
 
+    // The incident of each event, once every event received has been processed.
+    const issuesOf = async events => {
+      const total = await received();
+      await until(async () => await count("SELECT COUNT(*) AS n FROM jobs WHERE state='succeeded'") === total, "every job");
+      return Promise.all(events.map(async event =>
+        (await query("SELECT issue_id FROM issue_occurrences WHERE project_id=$1 AND event_id=$2", [projectID, event.event_id]))[0].issue_id));
+    };
+
     await t.test("offline events are filtered on disk and outlive the process", async () => {
       const running = driver.launch(settings("hold", { ARGOS_COUNT: 2 }));
       const result = await running.result;
@@ -367,6 +375,48 @@ export function deviceScenarios(driver) {
       assert.equal(crash.session_id, starts[3]);
       assert.deepEqual(crash.breadcrumbs, [{ name: "app.foreground" }]);
       assert.equal(events.filter(event => event.event_type === "lifecycle.background").length, 2);
+    });
+
+    await t.test("a blocked main thread is reported as an estimate", async () => {
+      await direct();
+      const before = new Set((await stored()).map(row => row.id));
+      const blocked = { ARGOS_KEY: currentKey, ARGOS_HANGS: "true", ARGOS_HANG_THRESHOLD: 1000, ARGOS_BLOCK: 3000 };
+      for (let run = 0; run < 2; run++) assert.equal((await scenario("block", blocked)).storageFailures, 0);
+      assert.equal((await scenario("deliver", blocked)).pending, 0);
+      // The queue may also hold events of the sessions scenario.
+      const added = (await stored()).filter(row => !before.has(row.id)).map(row => row.event).filter(event => event.event_type === "crash.hang");
+      assert.ok(added.length >= 2, "a report for each block");
+      for (const event of added) {
+        assert.deepEqual([event.severity, event.payload.category, event.payload.source, event.payload.confidence], ["warning", "hang", "watchdog", "medium"]);
+      }
+      await driver.checkHangs(added, issuesOf);
+    });
+
+    await t.test("what the system recorded about dead processes is reported once", { skip: !driver.diagnoses?.() && "this system keeps no such record" }, async () => {
+      await direct();
+      const before = new Set((await stored()).map(row => row.id));
+      const added = async type => (await stored()).filter(row => !before.has(row.id) && row.event.event_type === type).map(row => row.event);
+      const settingsOf = { ARGOS_KEY: currentKey, ARGOS_DIAGNOSTICS: "true", ARGOS_LIFECYCLE: "true" };
+      // The report is read in the background after a start, so a run may end before it is queued.
+      const reported = async (type, number) => until(async () => {
+        await scenario("deliver", settingsOf);
+        return (await added(type)).length >= number;
+      }, number + " " + type);
+      await scenario("deliver", settingsOf);
+      for (const number of [1, 2]) {
+        await driver.crashNatively(settings("native", settingsOf));
+        await reported("crash.native", number);
+      }
+      await driver.freeze(settings("anr", settingsOf));
+      await reported("crash.anr", 1);
+      await scenario("deliver", settingsOf);
+
+      const native = await added("crash.native");
+      const frozen = await added("crash.anr");
+      assert.deepEqual([native.length, frozen.length], [2, 1], "each death once");
+      await driver.checkSystemReports(native, frozen, issuesOf);
+      const ends = (await added("session.end")).filter(event => event.payload.state === "crashed").map(event => event.session_id);
+      assert.deepEqual(ends.sort(), [...native, ...frozen].map(event => event.session_id).sort(), "the sessions that died");
     });
 
     await t.test("the processed errors are read as incidents", async () => {

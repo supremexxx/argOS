@@ -2,6 +2,11 @@ package test.argos.sdk
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
+import android.os.Debug
+import android.os.Handler
+import android.os.Looper
+import java.lang.ref.WeakReference
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.Locale
@@ -28,6 +33,11 @@ internal class Parts(
     val device: () -> Map<String, String> = DeviceContext::current,
     /** Starts following the application and returns how to stop. */
     val lifecycle: ((ArgosClient) -> () -> Unit)? = null,
+    val diagnostics: DiagnosticSource? = null,
+    /** Starts watching the main thread and returns how to stop. */
+    val watchdog: ((ArgosClient, Long) -> () -> Unit)? = null,
+    /** Runs work that may be long away from the caller. */
+    val background: (Runnable) -> Unit = { Thread(it, "argos-diagnostics").apply { isDaemon = true }.start() },
 )
 
 /**
@@ -57,6 +67,13 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     private val sendsDeviceContext = configuration.deviceContext
     private val tracksLifecycle = configuration.trackLifecycle
     private val sessionRules = SessionMachine.Rules(configuration.automaticSessions, configuration.sessionTimeoutMilliseconds)
+    private val diagnostics = parts.diagnostics.takeIf { configuration.captureSystemDiagnostics }
+    private val watchdog = parts.watchdog.takeIf { configuration.detectHangs }
+    private val hangThreshold = configuration.hangThresholdMilliseconds
+    private val background = parts.background
+
+    /** Sessions follow the application, and so does the detection of hangs. */
+    private val followsLifecycle = tracksLifecycle || watchdog != null
 
     // `lock` guards every property below it.
     private val lock = ReentrantLock()
@@ -85,6 +102,8 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     /** A delivery that has not started yet; later calls of `flush` share it. */
     private var queued: FutureTask<ArgosStatus>? = null
     private var stopObserving: (() -> Unit)? = null
+    private var stopWatching: (() -> Unit)? = null
+    private var rememberedSession: String? = null
 
     /**
      * Where the application is, followed even without consent as it is not
@@ -126,10 +145,12 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             beginSessions()
         }
         if (capturesUncaught) UncaughtExceptions.observe(this)
-        if (tracksLifecycle) {
+        if (followsLifecycle) {
             val stop = lifecycle?.invoke(this)
             lock.withLock { if (phase == Phase.STARTED) stopObserving = stop else stop?.invoke() }
         }
+        val stop = watchdog?.invoke(this, hangThreshold)
+        lock.withLock { if (phase == Phase.STARTED) stopWatching = stop else stop?.invoke() }
     }
 
     /**
@@ -144,6 +165,8 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             phase = Phase.STOPPED
             stopObserving?.invoke()
             stopObserving = null
+            stopWatching?.invoke()
+            stopWatching = null
             transport?.invalidate()
             // Deliveries already asked for still run, and stop at once.
             executor?.shutdown()
@@ -173,6 +196,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             sessions = null
             breadcrumbs.clear()
             attributes.clear()
+            remember(null)
             purgeRequired = true
             purge()
         }
@@ -269,8 +293,102 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         // Wrapped, as there may be no stored session to read.
         val stored = attempt { listOf(queue.session()) } ?: return
         sessions = SessionState(session = stored.single())
+        val found = findDiagnostics()
+        // A confirmed crash of the session's process ends the session as crashed.
+        stored.single()?.let { session ->
+            found.firstOrNull { it.crashed && it.sessionId == session.id }?.let { crash ->
+                sessions = SessionMachine.step(
+                    sessions!!, SessionInput.CRASH, crash.timestamp, { "" }, sessionRules,
+                ).state
+            }
+        }
         drive(SessionInput.LAUNCH)
         enterForeground()
+        if (found.isNotEmpty()) report(found, consentEpoch)
+    }
+
+    // System diagnostics and hangs
+
+    /**
+     * What the system recorded since the last report, and never anything from
+     * before consent was given. The lock is held.
+     */
+    private fun findDiagnostics(): List<Diagnostic> {
+        val source = diagnostics ?: return emptyList()
+        return try {
+            val since = queue.note(REPORTED_NOTE)?.toLongOrNull() ?: queue.note(CONSENT_NOTE)?.toLongOrNull()
+            if (since == null) {
+                attempt { queue.commit(emptyList(), SessionUpdate.Keep, mapOf(CONSENT_NOTE to now().toString())) }
+                emptyList()
+            } else {
+                source.since(since).sortedBy { it.timestamp }
+            }
+        } catch (_: Exception) {
+            storageFailures++
+            emptyList()
+        }
+    }
+
+    /** Queues each report with the note that it need not be read again. */
+    private fun report(found: List<Diagnostic>, epoch: Int) = background {
+        for (diagnostic in found) {
+            try {
+                val details = diagnostic.report()
+                lock.withLock {
+                    if (!collecting || consentEpoch != epoch || !ready()) return@background
+                    // The report describes an earlier process: nothing of the
+                    // present one joins it.
+                    val around = Surroundings(epoch, diagnostic.sessionId, emptyList(), emptyMap(), surroundings().device)
+                    val event = build(around, diagnostic.timestamp, now()) { fields ->
+                        fields["severity"] = details.severity
+                        fields["payload"] = details.payload()
+                        details.type
+                    }?.second
+                    // After a failure, nothing newer is noted as read.
+                    attempt {
+                        queue.commit(
+                            listOfNotNull(event), SessionUpdate.Keep,
+                            mapOf(REPORTED_NOTE to diagnostic.timestamp.toString()),
+                        )
+                    } ?: return@background
+                }
+            } catch (_: Exception) {
+                lock.withLock { storageFailures++ }
+            }
+        }
+    }
+
+    /**
+     * True when the application is known to be in the background, or when the
+     * client is too busy to tell.
+     */
+    internal val isAway: Boolean
+        get() = locked(HANG_PATIENCE) { followsLifecycle && lifecycle != null && !inForeground } ?: true
+
+    /** Records that the main thread is not answering, with its stack. */
+    internal fun captureHang(stack: Array<StackTraceElement>) {
+        capture(HANG_PATIENCE) { event ->
+            event["severity"] = "warning"
+            event["payload"] = CrashReport(
+                type = "crash.hang",
+                severity = "warning",
+                category = "hang",
+                source = "watchdog",
+                confidence = "medium",
+                threads = listOf(CrashThread("main", ErrorReport.frames(stack, ErrorReport.FRAME_LIMIT))),
+            ).payload()
+            "crash.hang"
+        }
+    }
+
+    private fun remember(sessionId: String?) {
+        if (sessionId == rememberedSession) return
+        rememberedSession = sessionId
+        try {
+            diagnostics?.remember(sessionId)
+        } catch (_: Exception) {
+            storageFailures++
+        }
     }
 
     /**
@@ -297,6 +415,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             if (events.isNotEmpty() || result.state.session != current.session) {
                 attempt { queue.commit(events, SessionUpdate.Save(result.state.session)) }
             }
+            remember(result.state.session?.id)
         } catch (_: Exception) {
             storageFailures++
         }
@@ -614,6 +733,10 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         private const val COMPRESSION_THRESHOLD = 1024
         private const val BREADCRUMB_LIMIT = 100
         private val LIFECYCLE_BREADCRUMBS = listOf("app.foreground", "app.background")
+        private const val CONSENT_NOTE = "consent_since"
+        private const val REPORTED_NOTE = "diagnostics_through"
+        private val HANG_THRESHOLDS = 250L..600_000L
+        private const val HANG_PATIENCE = 1000L
         private const val YEAR_MILLISECONDS = 366L * 24 * 3600 * 1000
 
         /** Validates the application and catalog, adding the build constants. */
@@ -636,9 +759,20 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             SessionMachine.endReasons.forEach { allow("payload.end_reason", it) }
             if (configuration.trackLifecycle) LIFECYCLE_BREADCRUMBS.forEach { allow("breadcrumbs[].name", it) }
             if (configuration.deviceContext) DeviceContext.fields.forEach { allow("device", it) }
+            // What the SDK itself writes in a crash report.
+            if (configuration.captureSystemDiagnostics || configuration.detectHangs) {
+                listOf("native", "anr", "hang", "termination").forEach { allow("payload.category", it) }
+                listOf("exit_info", "watchdog").forEach { allow("payload.source", it) }
+                listOf("main", "faulting").forEach { allow("payload.threads[].id", it) }
+                // Identifiers read from the binaries by the system.
+                allow("build_ids", "hex")
+            }
             val catalog = PrivacyCatalog(vocabulary)
             if (configuration.sessionTimeoutMilliseconds !in 1000..YEAR_MILLISECONDS) {
                 throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_SESSION_TIMEOUT)
+            }
+            if (configuration.hangThresholdMilliseconds !in HANG_THRESHOLDS) {
+                throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_HANG_THRESHOLD)
             }
             return catalog
         }
@@ -653,8 +787,14 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                     observer::stop
                 }
             }
+            val diagnostics = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ExitDiagnostics(context.applicationContext)
+            } else {
+                null
+            }
+            val watchdog = { client: ArgosClient, threshold: Long -> watchMainThread(client, threshold) }
             val destination = configuration.destination?.let(::Destination)
-                ?: return Parts(MemoryEventQueue(), lifecycle = lifecycle)
+                ?: return Parts(MemoryEventQueue(), lifecycle = lifecycle, diagnostics = diagnostics, watchdog = watchdog)
             // Files that Android does not restore onto another device.
             val root = context.applicationContext.noBackupFilesDir
             val directory = QueueDirectory.claim(QueueDirectory.standard(root, destination.origin, configuration.application))
@@ -664,7 +804,24 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                 directory,
                 Delivery.FLUSH_MILLISECONDS,
                 lifecycle = lifecycle,
+                diagnostics = diagnostics,
+                watchdog = watchdog,
             )
+        }
+
+        private fun watchMainThread(client: ArgosClient, threshold: Long): () -> Unit {
+            val main = Looper.getMainLooper()
+            val handler = Handler(main)
+            val watched = WeakReference(client)
+            val watchdog = Watchdog({ handler.post(it) }, threshold) {
+                // Read first, while the thread is still blocked.
+                val stack = main.thread.stackTrace
+                // A debugger stops threads, and a background application is idle.
+                val current = watched.get()
+                if (current != null && !Debug.isDebuggerConnected() && !current.isAway) current.captureHang(stack)
+            }
+            watchdog.start()
+            return watchdog::stop
         }
 
         fun timestamp(milliseconds: Long): String {

@@ -2,6 +2,7 @@ package test.argos.testlab
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Process
 import android.util.Base64
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
@@ -13,6 +14,7 @@ import test.argos.sdk.ArgosDestination
 import test.argos.sdk.ArgosSeverity
 
 private const val PRIVATE_TEXT = "synthetic private message"
+private const val SEGMENTATION_FAULT = 11
 
 /** A synthetic error of the Test Lab. */
 class CheckoutError : RuntimeException(PRIVATE_TEXT)
@@ -42,6 +44,11 @@ class Lab(context: Context, private val settings: Bundle) {
                     "payload.frames[].module" to listOf(Lab::class.java.name),
                     "payload.frames[].function" to listOf("checkout"),
                     "payload.frames[].file" to listOf("Lab.kt"),
+                    // What a hang or a crash of the system's libraries shows.
+                    "payload.threads[].frames[].module" to listOf(Lab::class.java.name, "libc.so"),
+                    "payload.threads[].frames[].function" to listOf("block"),
+                    "payload.threads[].frames[].file" to listOf("Lab.kt"),
+                    "payload.modules[].name" to listOf("libc.so"),
                     "payload.category" to listOf("checkout"),
                     "payload.screen" to listOf("Checkout"),
                     "breadcrumbs[].name" to listOf("Checkout", "checkout.open"),
@@ -55,6 +62,9 @@ class Lab(context: Context, private val settings: Bundle) {
                 trackLifecycle = settings.getString("ARGOS_LIFECYCLE") == "true",
                 automaticSessions = settings.getString("ARGOS_LIFECYCLE") == "true",
                 sessionTimeoutMilliseconds = (settings.getString("ARGOS_SESSION_TIMEOUT")?.toLong() ?: 1800) * 1000,
+                captureSystemDiagnostics = settings.getString("ARGOS_DIAGNOSTICS") == "true",
+                detectHangs = settings.getString("ARGOS_HANGS") == "true",
+                hangThresholdMilliseconds = settings.getString("ARGOS_HANG_THRESHOLD")?.toLong() ?: 5000,
             ),
         )
         client.start()
@@ -66,6 +76,16 @@ class Lab(context: Context, private val settings: Bundle) {
         } catch (error: CheckoutError) {
             client.captureError(error)
         }
+    }
+
+    /** Keeps the calling thread busy, as a frozen screen would. */
+    fun block(milliseconds: Long = settings.getString("ARGOS_BLOCK")?.toLong() ?: 7000) {
+        Thread.sleep(milliseconds)
+    }
+
+    /** Ends the process as a fault in native code would. */
+    fun crashNatively() {
+        Process.sendSignal(Process.myPid(), SEGMENTATION_FAULT)
     }
 
     fun log() {
@@ -109,6 +129,8 @@ class Lab(context: Context, private val settings: Bundle) {
                     Thread.sleep(250)
                 }
             }
+            // The main thread was blocked before this ran.
+            "block" -> send()
             "context" -> {
                 client.setAttribute(ArgosAttribute.PHASE, "checkout")
                 client.captureScreen("Checkout")

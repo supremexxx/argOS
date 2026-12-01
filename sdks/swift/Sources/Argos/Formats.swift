@@ -33,6 +33,12 @@ enum Formats {
         return bytes.count == length && bytes.allSatisfy(isLowerHex) && bytes.contains { $0 != 0x30 }
     }
 
+    /// A UUID, or 16 to 64 hexadecimal digits.
+    static func isBuildID(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        return isUUID(text) || (16...64).contains(bytes.count) && bytes.allSatisfy(isHex)
+    }
+
     /// The narrow formats of the three device fields.
     static func isDeviceValue(_ text: String, field: String) -> Bool {
         let bytes = Array(text.utf8)

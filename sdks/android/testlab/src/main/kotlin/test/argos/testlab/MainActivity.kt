@@ -41,16 +41,31 @@ class MainActivity : Activity() {
         button("Withdraw consent") { lab.client.setConsent(false) }
         button("Grant consent") { lab.client.setConsent(true) }
         button("Raise an uncaught exception") { throw TestLabException() }
+        button("Block the main thread") { lab.block() }
+        button("Crash in native code") { lab.crashNatively() }
         list.addView(summary)
         setContentView(ScrollView(this).apply { addView(list) })
         show()
 
         val scenario = settings.getString("ARGOS_SCENARIO") ?: return
-        if (scenario == "crash") {
-            list.post { throw TestLabException() }
-            return
-        }
         // Posted, so that the activity has started when the scenario runs.
+        when (scenario) {
+            "crash" -> {
+                list.post { throw TestLabException() }
+                return
+            }
+            "native" -> {
+                list.post { lab.crashNatively() }
+                return
+            }
+            // Blocked long enough for the system to find it unresponsive once
+            // it is given an input.
+            "anr" -> {
+                list.post { lab.block(120_000) }
+                return
+            }
+            "block" -> list.post { lab.block() }
+        }
         list.post {
             thread {
                 lab.run(scenario)

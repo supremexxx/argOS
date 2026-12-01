@@ -17,6 +17,8 @@ No version has been released.
 - Draft Android SDK with the same scope, and a test application.
 - Breadcrumbs, screens, attributes, lifecycle events and sessions in the Swift and Android SDKs, with shared session vectors.
 - Opt-in device context (system, version, model) in the privacy contract and ingestion filter.
+- Opt-in system diagnostics and hang detection in the Swift and Android SDKs: MetricKit, Android exit reasons and main-thread watchdogs.
+- Crash grouping by module build and offset when no name is known, and opt-in build identifiers in the privacy contract.
 - Draft dashboard for sign-in, incidents and triage.
 - Project roles, request limits, session replacement at sign-in, further organizations.
 - Credential rotation with overlap, secrets from files, MFA re-encryption, audit reading, project export and deletion.

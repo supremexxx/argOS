@@ -58,7 +58,10 @@ var (
 	hexAddress    = regexp.MustCompile(`^0[xX][0-9a-fA-F]{1,16}$`)
 	osVersion     = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,6}){0,3}$`)
 	deviceModel   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ,._()+-]{0,63}$`)
-	osNames       = map[string]bool{"Android": true, "iOS": true, "iPadOS": true, "macOS": true, "tvOS": true, "visionOS": true, "watchOS": true}
+	// A project that lists "hex" under "build_ids" keeps any well formed build
+	// identifier: a UUID, or 16 to 64 hexadecimal digits.
+	buildID = regexp.MustCompile(`^(?:[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{16,64})$`)
+	osNames = map[string]bool{"Android": true, "iOS": true, "iPadOS": true, "macOS": true, "tvOS": true, "visionOS": true, "watchOS": true}
 	// Device context is off unless the catalog lists a field under "device". Its
 	// values are open sets, so each one is held to a narrow format instead.
 	deviceFields = map[string]func(string) bool{
@@ -74,6 +77,8 @@ const (
 	filterLimit = 256 * 1024
 	crumbPath   = "breadcrumbs[].name"
 	devicePath  = "device"
+	buildPath   = "payload.modules[].build_id"
+	buildsPath  = "build_ids"
 )
 
 // Catalog lists the exact values a project may keep at specific paths. It comes
@@ -101,7 +106,7 @@ func paths(rule any, path string, add func(string)) {
 
 // CatalogPaths returns every path a catalog can open.
 func CatalogPaths() []string {
-	found := map[string]bool{crumbPath: true, devicePath: true}
+	found := map[string]bool{crumbPath: true, devicePath: true, buildsPath: true}
 	add := func(path string) { found[path] = true }
 	paths(common, "", add)
 	for _, payload := range families {
@@ -142,7 +147,7 @@ func Catalogs(data []byte) (map[platform.Project]Catalog, error) {
 			}
 			catalog[path] = map[string]bool{}
 			for _, value := range values {
-				if len(value) > 128 || path == devicePath && deviceFields[value] == nil {
+				if len(value) > 128 || path == devicePath && deviceFields[value] == nil || path == buildsPath && value != "hex" {
 					return nil, platform.Validation
 				}
 				catalog[path][value] = true
@@ -255,7 +260,7 @@ func (p *projection) project(input, rule any, path string) (any, bool) {
 		}
 		return hiddenRoute, true
 	}
-	if p.catalog[path][text] {
+	if p.catalog[path][text] || path == buildPath && p.catalog[buildsPath]["hex"] && buildID.MatchString(text) {
 		return text, true
 	}
 	return marker, true
