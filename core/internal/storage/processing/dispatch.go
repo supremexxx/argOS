@@ -12,16 +12,36 @@ import (
 
 type processor = func(context.Context, jobs.Lease) (func(context.Context, *sql.Tx) error, bool, error)
 
+// Every type of the protocol is processed. Types with a nil processor only
+// contribute to the aggregates.
 var processors = map[string]processor{
-	"crash.anr":         Crash,
-	"crash.fatal":       Crash,
-	"crash.hang":        Crash,
-	"crash.native":      Crash,
-	"crash.termination": Crash,
-	"error.exception":   Error,
-	"error.handled":     Error,
-	"log.entry":         Log,
-	"trace.span":        Span,
+	"crash.anr":            Crash,
+	"crash.fatal":          Crash,
+	"crash.hang":           Crash,
+	"crash.native":         Crash,
+	"crash.termination":    Crash,
+	"custom.event":         nil,
+	"error.exception":      Error,
+	"error.handled":        Error,
+	"flow.abandon":         nil,
+	"flow.complete":        nil,
+	"flow.start":           nil,
+	"flow.step":            nil,
+	"lifecycle.background": nil,
+	"lifecycle.foreground": nil,
+	"log.entry":            Log,
+	"navigation.screen":    nil,
+	"network.failure":      nil,
+	"network.request":      nil,
+	"performance.cpu":      nil,
+	"performance.memory":   nil,
+	"performance.render":   nil,
+	"performance.startup":  nil,
+	"sdk.diagnostic":       nil,
+	"session.end":          nil,
+	"session.heartbeat":    nil,
+	"session.start":        nil,
+	"trace.span":           Span,
 }
 
 // Types lists the event types that have a processor, in a stable order.
@@ -58,10 +78,15 @@ func Event(ctx context.Context, lease jobs.Lease) (func(context.Context, *sql.Tx
 		if !ok {
 			return platform.Validation
 		}
-		effect, _, err := process(ctx, lease)
-		if err != nil {
-			return err
+		if process != nil {
+			effect, _, err := process(ctx, lease)
+			if err != nil {
+				return err
+			}
+			if err = effect(ctx, tx); err != nil {
+				return err
+			}
 		}
-		return effect(ctx, tx)
+		return measure(ctx, tx, lease)
 	}, false, nil
 }

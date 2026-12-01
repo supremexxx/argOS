@@ -21,7 +21,7 @@ func TestConfigRejectsMissingInputs(t *testing.T) {
 
 func TestConfigRejectsEventTypes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "argos.db")
-	for _, eventType := range []string{"", "session.start", "log.entry,unknown", "log.entry,log.entry", "all,log.entry", "log.entry, trace.span"} {
+	for _, eventType := range []string{"", "future.event", "log.entry,unknown", "log.entry,log.entry", "all,log.entry", "log.entry, trace.span"} {
 		args := []string{"-engine", "sqlite3", "-sqlite-path", path, "-project", "00000000-0000-4000-8000-000000000001", "-owner", "test", "-event-type", eventType}
 		if err := run(context.Background(), args, func(string) string { return "" }); err == nil {
 			t.Fatal("accepted", eventType)

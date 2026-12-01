@@ -34,7 +34,7 @@ func NewJobStore(db *sql.DB, engine string) (*JobStore, error) {
 	}
 }
 
-const maxEventTypes = 16
+const maxEventTypes = 40
 
 // NewEventJobStore limits process_event claims and expiry recovery to the given
 // event types.
