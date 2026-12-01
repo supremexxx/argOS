@@ -19,6 +19,10 @@ Goal: complete production-quality 1.0.0. Technical foundations are in progress. 
 
 Security, testing and documentation are transversal. No dates or performance guarantees are established.
 
+## LOT-04 progress
+
+SDK-017 has started with a Node draft of the [JavaScript SDK](sdks/javascript/README.md): consent, pre-persistence filtering, a bounded file queue, per-event delivery decisions and fatal error capture, exercised through the ingestion server and worker. The browser adapter, packaging, other collectors and measurements remain open, as do the Android and Apple SDKs that the design orders first.
+
 ## LOT-01 progress
 
 FND-002/003/010: the first protocol package uses a pinned Node environment, locked development dependencies, a local test command and a read-only CI workflow. The initial hosted CI passed for commit fe5329f. The remaining toolchains and current local changes still need hosted CI evidence.
