@@ -101,17 +101,18 @@ func totp(secret []byte, step int64) string {
 // Verify checks a token-bound TOTP and commits a short-lived proof. Attempts
 // and consumed counters are serialized per user across sessions and instances.
 func (m *MFA) Verify(ctx context.Context, principal identity.Principal, code string) error {
+	return m.check(ctx, principal, code, true)
+}
+
+// check validates and consumes a TOTP or recovery code, and records the proof
+// only when grant is set.
+func (m *MFA) check(ctx context.Context, principal identity.Principal, code string, grant bool) error {
 	member, ok := principal.(identity.Member)
 	if !ok || member.UserID == "" || member.OrganizationID == "" || member.CredentialID == "" {
 		return platform.Unauthorized
 	}
-	if len(code) != 6 {
+	if !identity.ValidSecondFactor(code) {
 		return platform.Validation
-	}
-	for _, c := range code {
-		if c < '0' || c > '9' {
-			return platform.Validation
-		}
 	}
 	now := m.now().UTC()
 	micros := now.UnixMicro()
@@ -157,14 +158,30 @@ func (m *MFA) Verify(ctx context.Context, principal identity.Principal, code str
 	if err != nil {
 		return dbError(ctx, err)
 	}
-	step := now.Unix() / 30
-	matched := int64(-1)
-	for _, candidate := range []int64{step - 1, step, step + 1} {
-		if candidate >= 0 && candidate > last && subtle.ConstantTimeCompare([]byte(totp(secret, candidate)), []byte(code)) == 1 {
-			matched = candidate
+	matched, accepted := last, false
+	if identity.IsRecoveryCode(code) {
+		used, err := affected(ctx, tx, `UPDATE mfa_recovery_codes SET used_at=$1 WHERE org_id=$2 AND user_id=$3 AND digest=$4 AND used_at IS NULL`, micros, member.OrganizationID, member.UserID, recoveryDigest(code))
+		if err != nil {
+			return err
+		}
+		if accepted = used == 1; accepted {
+			audit, err := randomID()
+			if err != nil {
+				return platform.Unavailable
+			}
+			if _, err = affected(ctx, tx, `INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,$3,'mfa.recovery_used','success',$3,$4)`, member.OrganizationID, audit, member.UserID, micros); err != nil {
+				return err
+			}
+		}
+	} else {
+		step := now.Unix() / 30
+		for _, candidate := range []int64{step - 1, step, step + 1} {
+			if candidate >= 0 && candidate > last && subtle.ConstantTimeCompare([]byte(totp(secret, candidate)), []byte(code)) == 1 {
+				matched, accepted = candidate, true
+			}
 		}
 	}
-	if matched < 0 {
+	if !accepted {
 		failures++
 		block := int64(0)
 		if failures >= 5 {
@@ -183,6 +200,12 @@ func (m *MFA) Verify(ctx context.Context, principal identity.Principal, code str
 	_, err = tx.ExecContext(ctx, `UPDATE mfa_totp SET last_step=$1,failures=0,blocked_until=0 WHERE org_id=$2 AND user_id=$3`, matched, member.OrganizationID, member.UserID)
 	if err != nil {
 		return dbError(ctx, err)
+	}
+	if !grant {
+		if err = tx.Commit(); err != nil {
+			return dbError(ctx, err)
+		}
+		return nil
 	}
 	until := now.Add(5 * time.Minute).UnixMicro()
 	if validUntil < until {

@@ -93,7 +93,8 @@ func RateLimit(next http.Handler, requests, credentials *Limiter) http.Handler {
 		}
 		limiters := []*Limiter{requests}
 		switch strings.TrimSuffix(r.URL.Path, "/") {
-		case "/api/v1/session/login", "/api/v1/session/mfa", "/api/v1/mfa/verify", "/api/v1/bootstrap":
+		case "/api/v1/session/login", "/api/v1/session/mfa", "/api/v1/mfa/verify", "/api/v1/bootstrap",
+			"/api/v1/session/passkey", "/api/v1/passkeys/options":
 			limiters = append(limiters, credentials)
 		}
 		address := clientAddress(r)

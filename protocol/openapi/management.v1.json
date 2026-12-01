@@ -1309,6 +1309,462 @@
           }
         ]
       }
+    },
+    "/api/v1/bootstrap": {
+      "post": {
+        "operationId": "bootstrapInstance",
+        "summary": "Create the first instance and owner",
+        "security": [],
+        "responses": {
+          "201": {
+            "description": "Instance created; secrets shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Bootstrapped"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: origin, CSRF token, password or code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with the current state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage or authentication unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Mounted only when an origin and an MFA key are configured. The token comes from argos-token bootstrap-token and works once.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Must equal ARGOS_MANAGEMENT_ORIGIN.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Bootstrap"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/session/passkey/options": {
+      "post": {
+        "operationId": "beginPasskeySignIn",
+        "summary": "Start a passkey sign-in",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Single-use challenge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ceremony"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: origin, CSRF token, password or code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage or authentication unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Mounted only when the configured origin has a host name.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Must equal ARGOS_MANAGEMENT_ORIGIN.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Empty"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/session/passkey": {
+      "post": {
+        "operationId": "createPasskeySession",
+        "summary": "Open a browser session with a passkey",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Session cookie set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: origin, CSRF token, password or code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage or authentication unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "User verification is required and counts as multi-factor proof.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Must equal ARGOS_MANAGEMENT_ORIGIN.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeySignIn"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/passkeys/options": {
+      "post": {
+        "operationId": "beginPasskeyRegistration",
+        "summary": "Start registering a passkey",
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Single-use challenge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ceremony"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: origin, CSRF token, password or code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage or authentication unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Re-authenticates the signed-in member.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Must equal ARGOS_MANAGEMENT_ORIGIN.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "description": "Required with the session cookie.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Reauthorization"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/passkeys": {
+      "post": {
+        "operationId": "registerPasskey",
+        "summary": "Register a passkey",
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Passkey stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: origin, CSRF token, password or code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with the current state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage or authentication unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Must use the session that started the ceremony.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Must equal ARGOS_MANAGEMENT_ORIGIN.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "description": "Required with the session cookie.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegistration"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1486,7 +1942,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "pattern": "^[0-9]{6}$"
+            "pattern": "^([0-9]{6}|[a-z2-7]{4}(-[a-z2-7]{4}){3})$"
           }
         }
       },
@@ -1510,8 +1966,8 @@
           },
           "code": {
             "type": "string",
-            "pattern": "^[0-9]{6}$",
-            "description": "Required for administrative roles."
+            "pattern": "^([0-9]{6}|[a-z2-7]{4}(-[a-z2-7]{4}){3})$",
+            "description": "TOTP or recovery code. Required for administrative roles."
           }
         }
       },
@@ -1596,6 +2052,176 @@
           },
           "next_cursor": {
             "type": "string"
+          }
+        }
+      },
+      "Bootstrap": {
+        "type": "object",
+        "required": [
+          "bootstrap_token",
+          "organization_name",
+          "project_slug",
+          "environment_name",
+          "login",
+          "password"
+        ],
+        "properties": {
+          "bootstrap_token": {
+            "type": "string"
+          },
+          "organization_name": {
+            "type": "string"
+          },
+          "project_slug": {
+            "type": "string"
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "login": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 15
+          }
+        },
+        "additionalProperties": false
+      },
+      "Bootstrapped": {
+        "type": "object",
+        "required": [
+          "organization_id",
+          "project_id",
+          "environment_id",
+          "user_id",
+          "permissions",
+          "totp_secret",
+          "recovery_codes"
+        ],
+        "properties": {
+          "organization_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "totp_secret": {
+            "type": "string"
+          },
+          "recovery_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Reauthorization": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^([0-9]{6}|[a-z2-7]{4}(-[a-z2-7]{4}){3})$",
+            "description": "Required with an administrative role or an enrolled factor."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Empty": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "Ceremony": {
+        "type": "object",
+        "required": [
+          "ceremony_id",
+          "options"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string"
+          },
+          "options": {
+            "type": "object",
+            "description": "Options for navigator.credentials, with binary values in base64url."
+          }
+        }
+      },
+      "PasskeyRegistration": {
+        "type": "object",
+        "required": [
+          "ceremony_id",
+          "label",
+          "credential"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "credential": {
+            "type": "object",
+            "description": "The browser's PublicKeyCredential as JSON."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasskeySignIn": {
+        "type": "object",
+        "required": [
+          "ceremony_id",
+          "project_id",
+          "credential"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "credential": {
+            "type": "object",
+            "description": "The browser's PublicKeyCredential as JSON."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasskeyCreated": {
+        "type": "object",
+        "required": [
+          "passkey_id"
+        ],
+        "properties": {
+          "passkey_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       }

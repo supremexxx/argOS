@@ -110,21 +110,10 @@ func (h SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		// A new sign-in replaces the browser's session; a failed one left it alone.
-		if len(previous) == 1 {
-			if err := h.Sessions.Revoke(r.Context(), previous[0].Value); err != nil && !errors.Is(err, platform.Unauthorized) {
-				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = h.Sessions.Revoke(cleanup, result.Session)
-				cancel()
-				writeAccessError(w, err)
-				return
-			}
+		if !replaceSession(w, r, h.Sessions, previous, result) {
+			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: "__Host-argos_session", Value: result.Session, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: result.ExpiresAt})
-		_ = json.NewEncoder(w).Encode(struct {
-			CSRF    string    `json:"csrf_token"`
-			Expires time.Time `json:"expires_at"`
-		}{result.CSRF, result.ExpiresAt})
+		writeSession(w, result)
 	case "/api/v1/session/mfa":
 		if h.MFA == nil || len(r.Header.Values("Authorization")) != 0 {
 			writeError(w, http.StatusUnauthorized)
@@ -145,15 +134,9 @@ func (h SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var extra any
-		if err = decoder.Decode(&extra); !errors.Is(err, io.EOF) || len(input.Code) != 6 {
+		if err = decoder.Decode(&extra); !errors.Is(err, io.EOF) || !identity.ValidSecondFactor(input.Code) {
 			writeError(w, http.StatusBadRequest)
 			return
-		}
-		for _, c := range input.Code {
-			if c < '0' || c > '9' {
-				writeError(w, http.StatusBadRequest)
-				return
-			}
 		}
 		cookies := r.CookiesNamed("__Host-argos_session")
 		if len(cookies) != 1 {
@@ -174,11 +157,7 @@ func (h SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeAccessError(w, err)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: "__Host-argos_session", Value: rotated.Session, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: rotated.ExpiresAt})
-		_ = json.NewEncoder(w).Encode(struct {
-			CSRF    string    `json:"csrf_token"`
-			Expires time.Time `json:"expires_at"`
-		}{rotated.CSRF, rotated.ExpiresAt})
+		writeSession(w, rotated)
 	case "/api/v1/session/logout":
 		if len(r.Header.Values("Authorization")) > 0 {
 			writeError(w, http.StatusUnauthorized)
@@ -203,4 +182,31 @@ func (h SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusNotFound)
 	}
+}
+
+// replaceSession revokes the browser's earlier session after a new sign-in; a
+// failed sign-in leaves it alone. When revocation fails the new session is
+// revoked instead and the error is written.
+func replaceSession(w http.ResponseWriter, r *http.Request, sessions SessionManager, previous []*http.Cookie, next identity.SessionSecrets) bool {
+	if len(previous) != 1 {
+		return true
+	}
+	err := sessions.Revoke(r.Context(), previous[0].Value)
+	if err == nil || errors.Is(err, platform.Unauthorized) {
+		return true
+	}
+	cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = sessions.Revoke(cleanup, next.Session)
+	writeAccessError(w, err)
+	return false
+}
+
+// writeSession sets the session cookie and returns the CSRF secret.
+func writeSession(w http.ResponseWriter, session identity.SessionSecrets) {
+	http.SetCookie(w, &http.Cookie{Name: "__Host-argos_session", Value: session.Session, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
+	_ = json.NewEncoder(w).Encode(struct {
+		CSRF    string    `json:"csrf_token"`
+		Expires time.Time `json:"expires_at"`
+	}{session.CSRF, session.ExpiresAt})
 }

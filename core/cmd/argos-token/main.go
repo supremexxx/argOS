@@ -36,6 +36,10 @@ var required = map[string][]string{
 	"token-rotate":        {"project", "token-id"},
 	"collection-rotate":   {"project", "token-id"},
 	"mfa-rekey":           {},
+	"mfa-recovery-codes":  {"organization", "user"},
+	"bootstrap-token":     {},
+	"passkey-list":        {"organization", "user"},
+	"passkey-revoke":      {"organization", "user", "token-id"},
 	"audit-list":          {"organization"},
 	"project-export":      {"project"},
 	"event-delete":        {"project", "event"},
@@ -107,6 +111,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	role := flags.String("role", "", "viewer, developer, project_admin or organization_owner")
 	event := flags.String("event", "", "event ID")
 	confirm := flags.String("confirm", "", "project slug, to confirm erasing its data")
+	lifetime := flags.Duration("lifetime", time.Hour, "validity of a bootstrap token, from 1m to 24h")
 	overlap := flags.Duration("overlap", 24*time.Hour, "how long a rotated credential keeps working, up to 720h")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -138,7 +143,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 		if err != nil {
 			return err
 		}
-		if operation == "init" {
+		if operation == "init" || operation == "bootstrap-token" {
 			// Only initialization may create the database, readable by its owner.
 			file, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE, 0o600)
 			if err != nil {
@@ -185,6 +190,46 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	}
 	actor := fmt.Sprintf("local-uid:%d", uid)
 	switch operation {
+	case "bootstrap-token":
+		provisioner, err := sqlstore.NewProvisioner(db, *engine)
+		if err != nil {
+			return err
+		}
+		secret, until, err := provisioner.CreateBootstrapToken(ctx, *lifetime)
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", operation, platform.Public(err))
+		}
+		return json.NewEncoder(output).Encode(map[string]any{"bootstrap_token": secret, "expires_at": until})
+	case "mfa-recovery-codes":
+		key, err := base64.RawStdEncoding.Strict().DecodeString(getenv("ARGOS_MFA_KEY"))
+		if err != nil || len(key) != 32 {
+			return errors.New("invalid ARGOS_MFA_KEY")
+		}
+		service, err := sqlstore.NewMFA(db, key)
+		if err != nil {
+			return err
+		}
+		codes, err := service.RecoveryCodes(ctx, *org, *user, actor)
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", operation, platform.Public(err))
+		}
+		return json.NewEncoder(output).Encode(map[string]any{"organization_id": *org, "user_id": *user, "recovery_codes": codes})
+	case "passkey-list", "passkey-revoke":
+		passkeys, err := sqlstore.NewPasskeyAdmin(db)
+		if err != nil {
+			return err
+		}
+		var result any
+		if operation == "passkey-list" {
+			result, err = passkeys.List(ctx, *org, *user)
+		} else {
+			err = passkeys.Revoke(ctx, *org, *user, *tokenID, actor)
+			result = map[string]string{"passkey_id": *tokenID, "status": "revoked"}
+		}
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", operation, platform.Public(err))
+		}
+		return json.NewEncoder(output).Encode(result)
 	case "organization-create":
 		provisioner, err := sqlstore.NewProvisioner(db, *engine)
 		if err != nil {

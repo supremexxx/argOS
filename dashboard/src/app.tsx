@@ -3,6 +3,9 @@ import type { FormEvent } from "react";
 import { ApiError, STATUSES } from "./api.ts";
 import type { Api, Frame, IssueSummary, Status, TelemetryEvent } from "./api.ts";
 
+// A TOTP code or a single-use recovery code.
+const secondFactor = "[0-9]{6}|[a-z2-7]{4}(-[a-z2-7]{4}){3}";
+
 function explain(error: unknown, signingIn = false) {
   if (!(error instanceof ApiError)) return "The server cannot be reached.";
   if (error.status === 429) return "Too many attempts. Wait a moment and try again.";
@@ -43,7 +46,7 @@ function SignIn({ api, notice, onDone }: { api: Api; notice: string; onDone: () 
         <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
         <label>Project ID<input name="project" required pattern="[0-9a-f\-]{36}" list="known-projects" defaultValue={api.projects()[0] ?? ""} /></label>
         <datalist id="known-projects">{api.projects().map(id => <option key={id} value={id} />)}</datalist>
-        <label>MFA code<input name="code" inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code" /></label>
+        <label>MFA or recovery code<input name="code" pattern={secondFactor} autoComplete="one-time-code" /></label>
         <button disabled={busy}>Sign in</button>
       </form>
       {error && <p role="alert">{error}</p>}
@@ -178,7 +181,7 @@ function Incidents({ api, onSignedOut }: { api: Api; onSignedOut: (notice: strin
         <div className="card" role="alert">
           <p>{error}</p>
           <form onSubmit={prove} className="inline">
-            <label>New MFA code<input name="code" inputMode="numeric" pattern="[0-9]{6}" required /></label>
+            <label>New MFA or recovery code<input name="code" pattern={secondFactor} required /></label>
             <button>Verify</button>
           </form>
         </div>
