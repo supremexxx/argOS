@@ -11,7 +11,7 @@ import { readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { Client } from "pg";
 import test from "node:test";
-import { startIngestion, createIngestionHandler, parseOrigins, createLimiter, limitsFrom, defaultLimits } from "../../ingestion/server.mjs";
+import { startIngestion, createIngestionHandler, parseOrigins, createLimiter, limitsFrom, defaultLimits, secret } from "../../ingestion/server.mjs";
 import { openStorage } from "../../ingestion/storage.mjs";
 import { filterForPersistence } from "../../protocol/contracts/v1/privacy.mjs";
 import envelope from "../../protocol/fixtures/v1/valid-error-envelope.json" with { type: "json" };
@@ -19,6 +19,15 @@ import envelope from "../../protocol/fixtures/v1/valid-error-envelope.json" with
 const org="00000000-0000-4000-8000-000000000001", project="00000000-0000-4000-8000-000000000002", env="00000000-0000-4000-8000-000000000003", key="00000000-0000-4000-8000-000000000004";
 const names=readdirSync(new URL("../../core/migrations/sqlite/",import.meta.url)).filter(name=>name.endsWith(".sql")).sort().map(name=>name.slice(0,-4));
 
+test("secrets come from the environment or from one file", async t => {
+  const dir=await mkdtemp("/tmp/argos-secret-"); t.after(()=>rm(dir,{recursive:true,force:true}));
+  const path=join(dir,"url"); await writeFile(path,"postgres://example\n");
+  assert.equal(secret("ARGOS_DATABASE_URL",{ARGOS_DATABASE_URL:"plain"}),"plain");
+  assert.equal(secret("ARGOS_DATABASE_URL",{ARGOS_DATABASE_URL_FILE:path}),"postgres://example");
+  assert.throws(()=>secret("ARGOS_DATABASE_URL",{ARGOS_DATABASE_URL:"plain",ARGOS_DATABASE_URL_FILE:path}),/set twice/);
+  await writeFile(path,"\n");
+  assert.throws(()=>secret("ARGOS_DATABASE_URL",{ARGOS_DATABASE_URL_FILE:path}),/invalid secret file/);
+});
 for (const engine of ["sqlite3","postgres"]) test(`${engine} ingestion HTTPS to durable scoped ACK`, async t => {
   const dir=await mkdtemp("/tmp/argos-ingest-"); let pgCtl, client, db, server;
   t.after(async()=>{ if(server) await new Promise(resolve=>server.close(resolve)); if(client) await client.end(); if(db) db.close(); if(pgCtl) pgCtl("stop","-m","fast"); await rm(dir,{recursive:true,force:true}); });

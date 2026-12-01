@@ -13,4 +13,6 @@ No version has been released.
 - Retention command, liveness and readiness probes, end-to-end pipeline test.
 - Draft JavaScript SDK for Node and browsers: error capture and delivery.
 - Draft dashboard for sign-in, incidents and triage.
+- Project roles, request limits, session replacement at sign-in, further organizations.
+- Credential rotation with overlap, secrets from files, MFA re-encryption, audit reading, project export and deletion.
 - No published SDK packages or production distributions yet.

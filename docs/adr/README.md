@@ -7,3 +7,4 @@ The design baseline v2.0.1 proposes ADR-001 to ADR-074. The files here record de
 | [0001](0001-baseline-decisions.md) | Status of the baseline proposals | accepted (delegated) |
 | [0002](0002-roles-and-permissions.md) | Project roles and the permissions they grant | accepted (delegated) |
 | [0003](0003-sign-in-and-rate-limits.md) | Sign-in over an existing session, request limits | accepted (delegated) |
+| [0004](0004-credentials-secrets-and-data.md) | Rotation, secrets, audit, export and deletion | accepted (delegated) |
