@@ -18,7 +18,7 @@ Each entry lists every physical column in definition order. A question mark mean
 | roles | Named authorization role within an organization. | `org_id:uuid`, `role_id:uuid`, `name:label` |
 | audit_logs | Append-only record of a server action. Actor may be a system principal. | `org_id:uuid`, `audit_id:uuid`, `actor:label`, `action:label`, `result:label`, `resource:label`, `recorded_at:time` |
 | security_events | Append-only security observation linked to an audit entry. | `org_id:uuid`, `security_id:uuid`, `audit_id:uuid`, `category:label` |
-| grants | Project-scoped role permission; revocation references an audit entry. | `org_id:uuid`, `project_id:uuid`, `user_id:uuid`, `role_id:uuid`, `permission:label`, `revoked_audit_id:uuid?` |
+| grants | Project-scoped role permission; revocation references an audit entry. | `org_id:uuid`, `project_id:uuid`, `user_id:uuid`, `role_id:uuid`, `permission:label`, `revoked_audit_id:uuid?`, `grant_id:integer` |
 | environments | Deployment environment. | `project_id:uuid`, `environment_id:uuid`, `name:label` |
 | releases | Release label in a project. | `project_id:uuid`, `release_id:uuid`, `version:label` |
 | builds | Exact binary build identity; multiple builds may share a release. | `project_id:uuid`, `build_id:uuid`, `release_id:uuid`, `binary_identity:label` |
@@ -83,5 +83,7 @@ Migration 13 adds server-side management session records with hashed session and
 Migration 14 adds per-user password hashes, random salts and bounded failed-attempt state.
 
 Migration 15 associates collection keys with one server-selected project and environment. Its composite foreign keys prevent a scope from referring to another project's credential or environment. The deduplication receipt retains the environment after raw-event retention, so retries cannot silently cross environment boundaries.
+
+Migration 17 keeps revoked grants as history under a surrogate key and allows only one active grant per project, member, role and permission, so that access can be granted again.
 
 Migration 16 adds explicit `issues.triage` and `events.export` credential permissions while preserving existing permissions.

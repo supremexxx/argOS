@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/pem"
+	"github.com/supremexxx/argOS/core/migrations"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -56,7 +57,7 @@ func TestManagementStartup(t *testing.T) {
 	for {
 		var count int
 		err = db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count)
-		if err == nil && count == 16 {
+		if err == nil && count == migrations.Latest {
 			break
 		}
 		select {

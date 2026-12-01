@@ -70,7 +70,7 @@ func TestMigrationRestoreAndPlan(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if m.number("SELECT COUNT(*) FROM schema_migrations") != 16 {
+			if m.number("SELECT COUNT(*) FROM schema_migrations") != migrations.Latest {
 				t.Fatal("replay")
 			}
 			m.ok("INSERT INTO organizations VALUES($1,'restore')", key("org"))
@@ -194,7 +194,7 @@ func TestRelationalModel(t *testing.T) {
 				m.ok("INSERT INTO memberships VALUES($1,$2)", org, u)
 				m.reject("INSERT INTO memberships VALUES($1,$2)", org, u)
 				m.ok("INSERT INTO roles VALUES($1,$2,'reader')", org, role)
-				insert := "INSERT INTO grants VALUES($1,$2,$3,$4,'read',NULL)"
+				insert := "INSERT INTO grants(org_id,project_id,user_id,role_id,permission) VALUES($1,$2,$3,$4,'read')"
 				m.reject(insert, org, key("outside"), u, role)
 				m.ok(insert, org, a, u, role)
 				m.ok("INSERT INTO audit_logs VALUES($1,$2,'system','revoke','success','grant',1)", org, key("audit"))
