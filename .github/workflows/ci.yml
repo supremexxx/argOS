@@ -39,6 +39,7 @@ jobs:
       - run: npm run check
       - run: npm run test:durability
       - run: npm run test:ingestion
+      - run: npm run test:sdk
 
   end-to-end:
     name: Ingestion to incident on SQLite and PostgreSQL
