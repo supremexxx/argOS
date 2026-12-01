@@ -35,6 +35,47 @@ func (l *Login) Authenticate(ctx context.Context, username, password string, pro
 		}
 		return empty, err
 	}
+	return l.open(ctx, project, user, "session.password_verified", func(tx *sql.Tx, org, credential string, now time.Time) error {
+		// Serialize with password changes, and refuse an obsolete verification.
+		n, err := affected(ctx, tx, `UPDATE user_passwords SET failures=failures WHERE user_id=$1 AND password_hash=$2`, user, version)
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return platform.Unauthorized
+		}
+		var requiresMFA bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM grants ga JOIN roles ra ON ra.org_id=ga.org_id AND ra.role_id=ga.role_id WHERE ga.org_id=$1 AND ga.user_id=$2 AND ga.revoked_audit_id IS NULL AND lower(ra.name) NOT IN ('viewer','reader','developer'))`, org, user).Scan(&requiresMFA)
+		if err != nil {
+			return dbError(ctx, err)
+		}
+		if requiresMFA && (l.mfa == nil || code == "") {
+			return platform.Unauthorized
+		}
+		return nil
+	}, func(principal identity.Member) error {
+		if code == "" {
+			return nil
+		}
+		if l.mfa == nil {
+			return platform.Unauthorized
+		}
+		if err := l.mfa.Verify(ctx, principal, code); err != nil {
+			if errors.Is(err, platform.Forbidden) || errors.Is(err, platform.Validation) {
+				l.recordRefusal(ctx, username, "session.mfa_refused")
+				return platform.Unauthorized
+			}
+			return err
+		}
+		return nil
+	})
+}
+
+// open issues a browser session for a member authorized on the project. check
+// runs in the transaction creating the session's credential, and confirm before
+// the session is issued; a failure leaves no usable credential.
+func (l *Login) open(ctx context.Context, project platform.Project, user, action string, check func(*sql.Tx, string, string, time.Time) error, confirm func(identity.Member) error) (SessionSecrets, error) {
+	var empty SessionSecrets
 	if project == "" {
 		return empty, platform.Unauthorized
 	}
@@ -57,39 +98,30 @@ func (l *Login) Authenticate(ctx context.Context, username, password string, pro
 		return empty, dbError(ctx, err)
 	}
 	defer tx.Rollback()
-	// Serialize with password changes, and refuse an obsolete verification.
-	r, err := tx.ExecContext(ctx, `UPDATE user_passwords SET failures=failures WHERE user_id=$1 AND password_hash=$2`, user, version)
-	if err != nil {
-		return empty, dbError(ctx, err)
-	}
-	n, err := r.RowsAffected()
-	if err != nil {
-		return empty, dbError(ctx, err)
-	}
-	if n != 1 {
-		return empty, platform.Unauthorized
+	// A write first: SQLite cannot upgrade a transaction that has only read.
+	if _, err = affected(ctx, tx, `UPDATE projects SET slug=slug WHERE project_id=$1`, project); err != nil {
+		return empty, err
 	}
 	var org string
-	var requiresMFA bool
-	err = tx.QueryRowContext(ctx, `SELECT p.org_id,EXISTS (SELECT 1 FROM grants ga JOIN roles ra ON ra.org_id=ga.org_id AND ra.role_id=ga.role_id WHERE ga.org_id=p.org_id AND ga.user_id=m.user_id AND ga.revoked_audit_id IS NULL AND lower(ra.name) NOT IN ('viewer','reader','developer')) FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE p.project_id=$1 AND m.user_id=$2 AND EXISTS (SELECT 1 FROM grants g WHERE g.project_id=p.project_id AND g.user_id=m.user_id AND g.revoked_audit_id IS NULL AND g.permission IN ('events.read','issues.read','jobs.cancel','jobs.replay','issues.triage','events.export'))`, project, user).Scan(&org, &requiresMFA)
+	err = tx.QueryRowContext(ctx, `SELECT p.org_id FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE p.project_id=$1 AND m.user_id=$2 AND EXISTS (SELECT 1 FROM grants g WHERE g.project_id=p.project_id AND g.user_id=m.user_id AND g.revoked_audit_id IS NULL AND g.permission IN ('events.read','issues.read','jobs.cancel','jobs.replay','issues.triage','events.export'))`, project, user).Scan(&org)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, platform.Unauthorized
 	}
 	if err != nil {
 		return empty, dbError(ctx, err)
 	}
-	if requiresMFA && (l.mfa == nil || code == "") {
-		return empty, platform.Unauthorized
-	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO credentials(org_id,credential_id,project_id,user_id,kind,fingerprint,expires_at) VALUES($1,$2,$3,$4,'user_session',$5,$6)`, org, credential, project, user, fingerprint[:], expires)
 	if err != nil {
 		return empty, dbError(ctx, err)
+	}
+	if err = check(tx, org, credential, now); err != nil {
+		return empty, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO token_permissions(org_id,credential_id,permission) SELECT DISTINCT g.org_id,c.credential_id,g.permission FROM grants g JOIN credentials c ON c.org_id=g.org_id AND c.user_id=g.user_id AND c.project_id=g.project_id WHERE c.credential_id=$1 AND g.project_id=$2 AND g.user_id=$3 AND g.revoked_audit_id IS NULL AND g.permission IN ('events.read','issues.read','jobs.cancel','jobs.replay','issues.triage','events.export')`, credential, project, user)
 	if err != nil {
 		return empty, dbError(ctx, err)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,$3,'session.password_verified','success',$4,$5)`, org, audit, user, credential, now.UnixMicro())
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,$3,$4,'success',$5,$6)`, org, audit, user, action, credential, now.UnixMicro())
 	if err != nil {
 		return empty, dbError(ctx, err)
 	}
@@ -106,15 +138,8 @@ func (l *Login) Authenticate(ctx context.Context, username, password string, pro
 			_, _ = l.db.ExecContext(cleanup, `UPDATE credentials SET revoked_at=$1 WHERE org_id=$2 AND credential_id=$3 AND revoked_at IS NULL`, time.Now().UTC().UnixMicro(), org, credential)
 		}
 	}()
-	if code != "" {
-		if l.mfa == nil {
-			return empty, platform.Unauthorized
-		}
-		if err = l.mfa.Verify(ctx, principal, code); err != nil {
-			if errors.Is(err, platform.Forbidden) || errors.Is(err, platform.Validation) {
-				l.recordRefusal(ctx, username, "session.mfa_refused")
-				return empty, platform.Unauthorized
-			}
+	if confirm != nil {
+		if err = confirm(principal); err != nil {
 			return empty, err
 		}
 	}

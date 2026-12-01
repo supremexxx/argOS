@@ -15,4 +15,5 @@ No version has been released.
 - Draft dashboard for sign-in, incidents and triage.
 - Project roles, request limits, session replacement at sign-in, further organizations.
 - Credential rotation with overlap, secrets from files, MFA re-encryption, audit reading, project export and deletion.
+- Single-use web bootstrap, MFA recovery codes and passkey sign-in.
 - No published SDK packages or production distributions yet.

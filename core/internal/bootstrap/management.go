@@ -154,7 +154,37 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 		mux.Handle("/api/v1/session/logout", handler)
 		if mfa != nil {
 			mux.Handle("/api/v1/session/mfa", handler)
+			first, err := firstRun(db, engine, hasher, mfa, origin)
+			if err != nil {
+				return nil, err
+			}
+			mux.Handle("/api/v1/bootstrap", first)
+		}
+		if sqlstore.PasskeysSupported(origin) {
+			passkeys, err := sqlstore.NewPasskeys(db, origin, login)
+			if err != nil {
+				return nil, err
+			}
+			endpoint := transport.PasskeyHandler{Passkeys: passkeys, Auth: auth.(transport.BrowserAuth), Sessions: sessions, Origin: origin}
+			for _, path := range []string{"/api/v1/session/passkey/options", "/api/v1/session/passkey", "/api/v1/passkeys/options", "/api/v1/passkeys"} {
+				mux.Handle(path, endpoint)
+			}
 		}
 	}
 	return mux, nil
+}
+
+// firstRun creates the first instance for the holder of a bootstrap token.
+func firstRun(db *sql.DB, engine string, hasher *identity.PasswordHasher, mfa *sqlstore.MFA, origin string) (http.Handler, error) {
+	provisioner, err := sqlstore.NewProvisioner(db, engine)
+	if err != nil {
+		return nil, err
+	}
+	service, err := sqlstore.NewBootstrap(provisioner, hasher, mfa)
+	if err != nil {
+		return nil, err
+	}
+	return transport.BootstrapHandler{Origin: origin, Complete: func(ctx context.Context, r transport.BootstrapRequest) (any, error) {
+		return service.Complete(ctx, r.Token, sqlstore.InstanceSpec{Organization: r.Organization, Project: r.Project, Environment: r.Environment, Owner: r.Login}, r.Password)
+	}}, nil
 }

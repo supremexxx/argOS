@@ -150,7 +150,7 @@ func TestManagementContract(t *testing.T) {
 			}
 			ids := map[string]string{"project_id": string(instance.Project), "event_id": grouped, "issue_id": issue}
 			called := map[string]bool{}
-			call := func(id, jobID, query, body, credential string) {
+			call := func(id, jobID, query, body, credential string) map[string]any {
 				t.Helper()
 				operation, ok := operations[id]
 				if !ok {
@@ -162,8 +162,8 @@ func TestManagementContract(t *testing.T) {
 				if !ok || response.Code >= 300 {
 					t.Fatal(id, response.Code, response.Body.String())
 				}
+				var fields map[string]any
 				if media, ok := documented.Content["application/json"]; ok {
-					var fields map[string]any
 					must(json.Unmarshal(response.Body.Bytes(), &fields))
 					name := strings.TrimPrefix(media.Schema.Ref, "#/components/schemas/")
 					for _, field := range spec.Components.Schemas[name].Required {
@@ -180,6 +180,7 @@ func TestManagementContract(t *testing.T) {
 					}
 				}
 				called[id] = true
+				return fields
 			}
 			call("getLiveness", "", "", "", "")
 			call("getReadiness", "", "", "", "")
@@ -207,7 +208,24 @@ func TestManagementContract(t *testing.T) {
 			}
 			cookie = current
 			call("exportEvent", "", "", fmt.Sprintf(`{"login":"owner@example.test","password":%q}`, password), "session")
+			device := newAuthenticator(t, origin)
+			ceremony := call("beginPasskeyRegistration", "", "", fmt.Sprintf(`{"password":%q,"code":%q}`, password, code()), "session")
+			call("registerPasskey", "", "", fmt.Sprintf(`{"ceremony_id":%q,"label":"laptop","credential":%s}`, ceremonyID(t, ceremony), device.create(ceremony)), "session")
+			ceremony = call("beginPasskeySignIn", "", "", `{}`, "origin")
+			call("createPasskeySession", "", "", fmt.Sprintf(`{"ceremony_id":%q,"project_id":%q,"credential":%s}`, ceremonyID(t, ceremony), instance.Project, device.assert(ceremony)), "session")
 			call("deleteSession", "", "", "", "session")
+			// Initialization needs its own empty instance.
+			empty, _ := blankDatabase(t, engine)
+			must(migrations.Apply(ctx, empty, engine))
+			first, err := sqlstore.NewProvisioner(empty, engine)
+			must(err)
+			bootstrapToken, _, err := first.CreateBootstrapToken(ctx, time.Hour)
+			must(err)
+			initialized := handler
+			handler, err = bootstrap.ManagementHandlerWithCursorKey(empty, engine, mfaKey, origin, nil)
+			must(err)
+			call("bootstrapInstance", "", "", fmt.Sprintf(`{"bootstrap_token":%q,"organization_name":"Example","project_slug":"mobile","environment_name":"production","login":"owner@example.test","password":%q}`, bootstrapToken, password), "origin")
+			handler = initialized
 			if len(called) != len(operations) {
 				t.Fatal("operations not exercised", len(called), len(operations))
 			}

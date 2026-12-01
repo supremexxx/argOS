@@ -76,16 +76,18 @@ func NewProvisioner(db *sql.DB, engine string) (*Provisioner, error) {
 // returns Conflict once any organization or user exists. It sets no password,
 // MFA factor or credential.
 func (p *Provisioner) Initialize(ctx context.Context, spec InstanceSpec, actor string) (Instance, error) {
-	return p.create(ctx, spec, actor, true)
+	return p.create(ctx, spec, actor, true, nil, nil)
 }
 
 // AddOrganization creates a further organization with its first project,
 // environment and owner on an initialized instance. An existing user is reused.
 func (p *Provisioner) AddOrganization(ctx context.Context, spec InstanceSpec, actor string) (Instance, error) {
-	return p.create(ctx, spec, actor, false)
+	return p.create(ctx, spec, actor, false, nil, nil)
 }
 
-func (p *Provisioner) create(ctx context.Context, spec InstanceSpec, actor string, first bool) (Instance, error) {
+// create runs before after taking the lock and after once the rows exist, both
+// inside the creating transaction.
+func (p *Provisioner) create(ctx context.Context, spec InstanceSpec, actor string, first bool, before func(*sql.Tx) error, after func(*sql.Tx, Instance) error) (Instance, error) {
 	var empty Instance
 	if err := spec.Validate(); err != nil {
 		return empty, err
@@ -110,6 +112,11 @@ func (p *Provisioner) create(ctx context.Context, spec InstanceSpec, actor strin
 	// Serialize concurrent initializations before checking for existing rows.
 	if _, err = tx.ExecContext(ctx, p.lock); err != nil {
 		return empty, dbError(ctx, err)
+	}
+	if before != nil {
+		if err = before(tx); err != nil {
+			return empty, err
+		}
 	}
 	var existing int
 	err = tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM organizations)+(SELECT COUNT(*) FROM users)`).Scan(&existing)
@@ -154,8 +161,14 @@ func (p *Provisioner) create(ctx context.Context, spec InstanceSpec, actor strin
 			return empty, dbError(ctx, err)
 		}
 	}
+	instance := Instance{Organization: org, Project: platform.Project(project), Environment: environment, Owner: user, Permissions: append([]string(nil), ownerPermissions...)}
+	if after != nil {
+		if err = after(tx, instance); err != nil {
+			return empty, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return empty, dbError(ctx, err)
 	}
-	return Instance{Organization: org, Project: platform.Project(project), Environment: environment, Owner: user, Permissions: append([]string(nil), ownerPermissions...)}, nil
+	return instance, nil
 }
