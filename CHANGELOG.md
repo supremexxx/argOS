@@ -12,4 +12,5 @@ No version has been released.
 - TLS management API with resource authorization, browser sessions, triage and audited export.
 - Retention command, liveness and readiness probes, end-to-end pipeline test.
 - Draft JavaScript SDK for Node and browsers: error capture and delivery.
-- No published SDK packages, dashboard or production distributions yet.
+- Draft dashboard for sign-in, incidents and triage.
+- No published SDK packages or production distributions yet.

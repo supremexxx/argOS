@@ -22,6 +22,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/supremexxx/argOS/core/internal/bootstrap"
 	"github.com/supremexxx/argOS/core/internal/platform"
+	"github.com/supremexxx/argOS/core/internal/transport"
 	"github.com/supremexxx/argOS/core/migrations"
 )
 
@@ -32,6 +33,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	address := flags.String("listen", "127.0.0.1:8443", "management listen address")
 	cert := flags.String("tls-cert", "", "TLS certificate path")
 	key := flags.String("tls-key", "", "TLS private key path")
+	dashboard := flags.String("dashboard", "", "directory of a built dashboard to serve")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -98,6 +100,11 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	handler, err := bootstrap.ManagementHandlerWithCursorKey(db, *engine, mfaKey, getenv("ARGOS_MANAGEMENT_ORIGIN"), cursorKey)
 	if err != nil {
 		return err
+	}
+	if *dashboard != "" {
+		if handler, err = transport.NewDashboard(os.DirFS(*dashboard), handler); err != nil {
+			return errors.New("dashboard directory must hold a built index.html")
+		}
 	}
 	listener, err := net.Listen("tcp", *address)
 	if err != nil {
