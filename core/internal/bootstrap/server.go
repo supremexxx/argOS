@@ -35,6 +35,7 @@ const ingestionConnections = 128
 type Prepared struct {
 	Settings          config.Settings
 	mfaKey, cursorKey []byte
+	previousKeys      [][]byte
 	catalogs          map[platform.Project]privacy.Catalog
 	proxies           transport.Proxies
 }
@@ -60,6 +61,16 @@ func Prepare(settings config.Settings, getenv func(string) string) (Prepared, er
 	}
 	if p.cursorKey, err = key("ARGOS_CURSOR_KEY"); err != nil {
 		return p, err
+	}
+	previous, err := key("ARGOS_CURSOR_KEY_PREVIOUS")
+	if err != nil {
+		return p, err
+	}
+	if previous != nil {
+		if p.cursorKey == nil {
+			return p, errors.New("ARGOS_CURSOR_KEY_PREVIOUS needs ARGOS_CURSOR_KEY")
+		}
+		p.previousKeys = [][]byte{previous}
 	}
 	if settings.Engine == "postgres" && getenv("ARGOS_DATABASE_URL") == "" {
 		return p, errors.New("ARGOS_DATABASE_URL is required for PostgreSQL")
@@ -197,7 +208,7 @@ func Serve(ctx context.Context, db *sql.DB, p Prepared, diagnostics io.Writer, r
 	}
 	var err error
 	if s.ManagementListen != "" {
-		handler, err := ManagementHandlerWithCursorKey(db, s.Engine, p.mfaKey, s.ManagementOrigin, p.cursorKey)
+		handler, err := ManagementHandlerWithCursorKey(db, s.Engine, p.mfaKey, s.ManagementOrigin, p.cursorKey, p.previousKeys...)
 		if err != nil {
 			return err
 		}
@@ -207,13 +218,19 @@ func Serve(ctx context.Context, db *sql.DB, p Prepared, diagnostics io.Writer, r
 			}
 		}
 		var requests, signins *transport.Limiter
+		var shared []transport.Allower
 		if s.RequestsPerSecond > 0 {
 			requests = transport.NewLimiter(float64(s.RequestsPerSecond), 5*s.RequestsPerSecond)
 		}
 		if s.SigninsPerMinute > 0 {
 			signins = transport.NewLimiter(float64(s.SigninsPerMinute)/60, s.SigninsPerMinute)
+			limiter, err := sqlstore.NewSharedLimiter(db, s.SigninsPerMinute)
+			if err != nil {
+				return err
+			}
+			shared = []transport.Allower{limiter}
 		}
-		handler = p.proxies.Resolve(observed("management", transport.RateLimit(handler, requests, signins)))
+		handler = p.proxies.Resolve(observed("management", transport.RateLimit(handler, requests, signins, shared...)))
 		if addresses.Management, err = listen(s.ManagementListen, secured(handler, 30*time.Second, time.Minute), true, 0); err != nil {
 			return err
 		}

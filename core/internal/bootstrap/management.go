@@ -36,8 +36,8 @@ func validOriginSetting(origin string) bool {
 }
 
 // ManagementHandlerWithCursorKey permits stable cursors across restarts and replicas.
-func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origin string, cursorKey []byte) (http.Handler, error) {
-	if len(cursorKey) != 0 && len(cursorKey) != 32 {
+func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origin string, cursorKey []byte, previousCursorKeys ...[]byte) (http.Handler, error) {
+	if (len(cursorKey) != 0 && len(cursorKey) != 32) || (len(cursorKey) == 0 && len(previousCursorKeys) > 0) {
 		return nil, platform.Validation
 	}
 	if origin != "" && !validOriginSetting(origin) {
@@ -79,6 +79,18 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 	eventStore, err := sqlstore.New(db, platform.SystemClock{}, cursorKey)
 	if err != nil {
 		return nil, err
+	}
+	if err = eventStore.AcceptPreviousKeys(previousCursorKeys...); err != nil {
+		return nil, err
+	}
+	var administration http.Handler
+	if origin != "" {
+		service, err := sqlstore.NewAdministration(db)
+		if err != nil {
+			return nil, err
+		}
+		administration = transport.AdministrationHandler{Auth: auth, Service: service}
+		mux.Handle("/api/v1/organization/", administration)
 	}
 	listEndpoint := transport.EventListHandler{Auth: auth, Access: access, Events: eventStore}
 	var exportEndpoint http.Handler
@@ -126,6 +138,10 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 		}
 		if len(parts) == 6 && parts[4] == "issues" {
 			issueEndpoint.ServeHTTP(w, r)
+			return
+		}
+		if administration != nil && len(parts) > 4 && (parts[4] == "members" || parts[4] == "environments" || parts[4] == "collection-keys") {
+			administration.ServeHTTP(w, r)
 			return
 		}
 		endpoint.ServeHTTP(w, r)

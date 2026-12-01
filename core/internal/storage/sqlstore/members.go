@@ -21,7 +21,10 @@ var rolePermissions = map[authorization.Role][]string{
 }
 
 // Members assigns project roles through local database access.
-type Members struct{ db *sql.DB }
+type Members struct {
+	db    *sql.DB
+	guard Guard
+}
 
 // MemberInfo is a member's active access to one project.
 type MemberInfo struct {
@@ -68,6 +71,9 @@ func (m *Members) open(ctx context.Context, project platform.Project, login stri
 	fail := func(err error) (membership, error) {
 		_ = tx.Rollback()
 		return membership{}, err
+	}
+	if err = m.guard.check(ctx, tx); err != nil {
+		return fail(err)
 	}
 	n, err := affected(ctx, tx, `UPDATE projects SET slug=slug WHERE project_id=$1`, project)
 	if err != nil {

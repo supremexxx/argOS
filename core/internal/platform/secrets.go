@@ -8,7 +8,7 @@ import (
 
 // SecretNames are the settings that may come from a file instead of the
 // environment, by setting the same name suffixed with _FILE.
-var SecretNames = []string{"ARGOS_DATABASE_URL", "ARGOS_MFA_KEY", "ARGOS_MFA_KEY_NEW", "ARGOS_CURSOR_KEY"}
+var SecretNames = []string{"ARGOS_DATABASE_URL", "ARGOS_MFA_KEY", "ARGOS_MFA_KEY_NEW", "ARGOS_CURSOR_KEY", "ARGOS_CURSOR_KEY_PREVIOUS"}
 
 // ResolveSecrets returns a lookup that reads the file variants. It fails when a
 // setting is given twice or its file cannot be read.
