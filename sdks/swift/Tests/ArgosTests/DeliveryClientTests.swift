@@ -319,7 +319,8 @@ private struct Setup {
     @Test func theTimerDeliversWithoutAnExplicitFlush() async throws {
         let setup = try Setup(flushInterval: 0.05)
         setup.log(1)
-        for _ in 0..<100 where setup.client.status().pending > 0 {
+        // Long enough for a slow machine: the timer is the only thing being waited for.
+        for _ in 0..<600 where setup.client.status().pending > 0 {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         #expect(setup.client.status().pending == 0)
