@@ -111,7 +111,10 @@ const contextCatalog = {
 const measureCatalog = {
   "payload.route": ["/items/{item}"], "payload.failure_category": ["timeout", "dns", "connection", "tls", "cancelled", "other"],
   "payload.metric": ["startup.cold", "frames.slow", "frames.frozen", "memory.peak", "memory.warnings", "cpu.usage"],
-  "payload.unit": ["ms", "%", "bytes", "1"]
+  "payload.unit": ["ms", "%", "bytes", "1"],
+  // Spans, flows and named events.
+  "payload.name": ["checkout", "payment", "tapped"], "payload.definition": ["onboarding"], "payload.version": ["1"],
+  "payload.step": ["profile", "avatar"]
 };
 
 export function deviceScenarios(driver) {
@@ -434,8 +437,8 @@ export function deviceScenarios(driver) {
         .map(row => (typeof row.dimensions === "string" ? JSON.parse(row.dimensions) : row.dimensions));
     };
 
-    await t.test("requests are recorded by route and measured by the server", async () => {
-      await direct();
+    // A web server of the application's own, which answers what is under /items/.
+    const startTarget = async () => {
       const asked = [];
       const target = createHttpServer((incoming, outgoing) => {
         asked.push(incoming.url);
@@ -446,6 +449,12 @@ export function deviceScenarios(driver) {
       await new Promise(resolve => target.listen(targetPort, "127.0.0.1", resolve));
       t.after(() => target.close());
       driver.reach(targetPort);
+      return { asked, targetPort, address: `http://127.0.0.1:${targetPort}` };
+    };
+
+    await t.test("requests are recorded by route and measured by the server", async () => {
+      await direct();
+      const { asked, targetPort } = await startTarget();
       const before = new Set((await stored()).map(row => row.id));
       const result = await scenario("network", { ARGOS_KEY: currentKey, ARGOS_NETWORK: "true", ARGOS_TARGET: `http://127.0.0.1:${targetPort}` });
       assert.deepEqual([result.pending, result.losses], [0, {}]);
@@ -494,6 +503,81 @@ export function deviceScenarios(driver) {
         const names = (await series(type)).map(row => row.metric);
         assert.ok(added.filter(event => event.event_type === type).every(event => names.includes(event.payload.metric)), "the aggregates of " + type);
       }
+    });
+
+    await t.test("a trace is recorded span by span, with the request made within it", async () => {
+      await direct();
+      const { address } = await startTarget();
+      const before = new Set((await stored()).map(row => row.id));
+      const result = await scenario("trace", { ARGOS_KEY: currentKey, ARGOS_NETWORK: "true", ARGOS_TRACES: "true", ARGOS_TARGET: address });
+      assert.deepEqual([result.pending, result.losses], [0, {}]);
+      const added = (await stored()).filter(row => !before.has(row.id)).map(row => row.event);
+      const spans = added.filter(event => event.event_type === "trace.span").sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+      assert.deepEqual(spans.map(event => event.payload.name).sort(), ["checkout", "payment"]);
+      const root = spans.find(event => event.payload.name === "checkout");
+      const child = spans.find(event => event.payload.name === "payment");
+      assert.deepEqual([root.payload.parent_span_id, child.payload.parent_span_id], [undefined, root.span_id]);
+      assert.equal(child.trace_id, root.trace_id);
+      assert.deepEqual([root.payload.status, child.payload.status], ["ok", "ok"]);
+      assert.ok(spans.every(event => event.payload.duration_ms >= 0 && /^[0-9a-f]{32}$/.test(event.trace_id) && /^[0-9a-f]{16}$/.test(event.span_id)));
+      const request = added.find(event => event.event_type === "network.request");
+      assert.deepEqual([request.trace_id, request.span_id], [root.trace_id, child.span_id]);
+      // The server links the spans of the trace.
+      await issuesOf([]);
+      const rows = await query("SELECT span_id, parent_span_id FROM spans WHERE project_id=$1 AND trace_id=$2", [projectID, root.trace_id]);
+      assert.deepEqual(rows.map(row => [row.span_id, row.parent_span_id ?? null]).sort(), [[child.span_id, root.span_id], [root.span_id, null]].sort());
+      assert.ok((await series("span.duration")).some(row => row.name === "payment"));
+    });
+
+    await t.test("flows are recorded, and one left open is abandoned by the next run", async () => {
+      await direct();
+      const before = new Set((await stored()).map(row => row.id));
+      const journey = { ARGOS_KEY: currentKey, ARGOS_FLOWS: "true", ARGOS_LIFECYCLE: "true" };
+      const running = driver.launch(settings("flow", journey));
+      await running.result;
+      await running.kill();
+      assert.equal((await scenario("deliver", journey)).pending, 0);
+      const added = (await stored()).filter(row => !before.has(row.id)).map(row => row.event)
+        .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+      const flows = new Map();
+      for (const event of added.filter(event => event.event_type.startsWith("flow."))) {
+        const id = event.payload.instance_id;
+        flows.set(id, [...(flows.get(id) ?? []), event]);
+      }
+      const named = events => events.map(event => event.event_type + (event.payload.abandon_kind ? ":" + event.payload.abandon_kind : ""));
+      assert.deepEqual([...flows.values()].map(named).sort(), [
+        ["flow.start", "flow.step", "flow.abandon:explicit"], ["flow.start", "flow.step", "flow.step", "flow.complete"], ["flow.start", "flow.step", "flow.abandon:inferred"]
+      ].sort());
+      assert.ok([...flows.values()].flat().every(event => event.payload.definition === "onboarding" && event.payload.version === "1" && event.session_id));
+      // The abandoned flow belongs to the session that died, and goes just before its end, at its time.
+      const open = [...flows.values()].find(events => events.at(-1).payload.abandon_kind === "inferred");
+      const end = added.find(event => event.event_type === "session.end" && event.session_id === open[0].session_id);
+      assert.ok(end, "the session ended");
+      assert.deepEqual([open.at(-1).session_id, open.at(-1).payload.step, open.at(-1).timestamp], [open[0].session_id, "profile", end.timestamp]);
+      assert.ok(added.indexOf(open.at(-1)) < added.indexOf(end), "the flow is abandoned just before its session ends");
+      assert.ok(open.at(-1).timestamp >= open[1].timestamp);
+      assert.equal(added.find(event => event.event_type === "custom.event").payload.name, "tapped");
+    });
+
+    await t.test("a configuration from the server restricts the SDK, and a newer one lifts it", async () => {
+      const file = join(dir, "sdk-config.json");
+      const publish = async document => {
+        await writeFile(file, JSON.stringify({ [projectID]: document }));
+        await direct("-sdk-config", file);
+      };
+      const { address } = await startTarget();
+      const remote = { ARGOS_KEY: currentKey, ARGOS_REMOTE: "true", ARGOS_NETWORK: "true", ARGOS_TRACES: "true", ARGOS_TARGET: address };
+      const measured = async () => (await stored()).map(row => row.event).filter(event => /^(network|trace)\./.test(event.event_type)).length;
+      await publish({ version: 1, modules: { network: false }, trace_sample_rate: 0 });
+      const before = await measured();
+      const restricted = await scenario("trace", remote);
+      assert.deepEqual([restricted.configurationVersion, restricted.pending], [1, 0]);
+      assert.equal(await measured(), before, "nothing it switched off is recorded");
+      await publish({ version: 2 });
+      const lifted = await scenario("trace", remote);
+      assert.deepEqual([lifted.configurationVersion, lifted.pending], [2, 0]);
+      // Two spans and the request.
+      assert.equal(await measured(), before + 3);
     });
 
     await t.test("the processed errors are read as incidents", async () => {

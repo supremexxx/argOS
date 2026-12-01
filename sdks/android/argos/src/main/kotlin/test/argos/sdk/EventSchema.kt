@@ -14,7 +14,9 @@ internal object EventSchema {
     private val confidences = setOf("low", "medium", "high")
     private val types = setOf("error.exception", "error.handled", "log.entry", "navigation.screen") +
         sessionStates.keys + setOf("lifecycle.foreground", "lifecycle.background") + crashes +
-        setOf("network.request", "network.failure") + listOf("startup", "render", "memory", "cpu").map { "performance.$it" }
+        setOf("network.request", "network.failure", "trace.span", "custom.event") +
+        listOf("start", "step", "complete", "abandon").map { "flow.$it" } +
+        listOf("startup", "render", "memory", "cpu").map { "performance.$it" }
     private val method = Regex("[A-Z]+")
     private val severities = setOf("debug", "info", "warning", "error", "fatal")
     private val locations = listOf("function", "file", "module", "address", "raw")
@@ -44,6 +46,9 @@ internal object EventSchema {
         if (type.startsWith("lifecycle.")) return payload["transition"] == type.removePrefix("lifecycle.")
         if (type == "navigation.screen") return text(payload["screen"], ::isName)
         if (type in crashes) return crash(payload)
+        if (type == "trace.span") return span(event, payload)
+        if (type.startsWith("flow.")) return flow(payload, type.removePrefix("flow."))
+        if (type == "custom.event") return text(payload["name"], ::isName)
         if (type.startsWith("network.")) return network(payload, type == "network.request")
         if (type.startsWith("performance.")) return measure(payload)
         return error(payload, type == "error.handled")
@@ -58,6 +63,17 @@ internal object EventSchema {
             optional(payload, "failure_category", ::nonEmpty) &&
             optional(payload, "request_bytes", ::isIndex) &&
             optional(payload, "response_bytes", ::isIndex)
+
+    private fun span(event: Map<String, Any?>, payload: Map<*, *>): Boolean =
+        event.containsKey("trace_id") && event.containsKey("span_id") && text(payload["name"], ::isName) &&
+            number(payload["duration_ms"]) { it >= 0 } && payload["status"] in setOf("unset", "ok", "error") &&
+            optional(payload, "parent_span_id") { value -> text(value) { Formats.isTraceId(it, 16) } }
+
+    private fun flow(payload: Map<*, *>, type: String): Boolean =
+        text(payload["instance_id"], Formats::isUuid) && text(payload["definition"], ::isName) && nonEmpty(payload["version"]) &&
+            optional(payload, "step") { text(it, ::isName) } &&
+            optional(payload, "abandon_kind") { it == "explicit" || it == "inferred" } &&
+            (type != "step" || payload.containsKey("step")) && (type != "abandon" || payload.containsKey("abandon_kind"))
 
     private fun measure(payload: Map<*, *>): Boolean =
         text(payload["metric"], ::isName) && number(payload["value"]) && nonEmpty(payload["unit"]) &&

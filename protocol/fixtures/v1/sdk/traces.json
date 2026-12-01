@@ -1,0 +1,16 @@
+{"cases":[
+{"name":"a rate of one keeps every trace","kind":"sampling","traceId":"0123456789abcdef0123ffffffffffff","rate":1,"sampled":true},
+{"name":"a rate above one keeps every trace","kind":"sampling","traceId":"0123456789abcdef0123ffffffffffff","rate":2,"sampled":true},
+{"name":"a rate of zero keeps none","kind":"sampling","traceId":"0123456789abcdef0123000000000000","rate":0,"sampled":false},
+{"name":"a negative rate keeps none","kind":"sampling","traceId":"0123456789abcdef0123000000000000","rate":-0.5,"sampled":false},
+{"name":"a rate that is not a number keeps none","kind":"sampling","traceId":"0123456789abcdef0123000000000000","rate":null,"sampled":false},
+{"name":"the lowest identifier is kept at any positive rate","kind":"sampling","traceId":"0123456789abcdef0123000000000000","rate":1e-7,"sampled":true},
+{"name":"below the threshold","kind":"sampling","traceId":"0123456789abcdef01237fffffffffff","rate":0.5,"sampled":true},
+{"name":"at the threshold","kind":"sampling","traceId":"0123456789abcdef0123800000000000","rate":0.5,"sampled":false},
+{"name":"above the threshold","kind":"sampling","traceId":"0123456789abcdef0123ffffffffffff","rate":0.5,"sampled":false},
+{"name":"only the last twelve digits count","kind":"sampling","traceId":"ffffffffffffffffffff000000000001","rate":0.5,"sampled":true},
+{"name":"a tenth keeps a low identifier","kind":"sampling","traceId":"0123456789abcdef012319999999999a","rate":0.1,"sampled":false},
+{"name":"a tenth keeps the identifier just below","kind":"sampling","traceId":"0123456789abcdef0123199999999999","rate":0.1,"sampled":true},
+{"name":"a kept trace","kind":"traceparent","traceId":"0123456789abcdef0123456789abcdef","spanId":"0123456789abcdef","sampled":true,"text":"00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"},
+{"name":"a dropped trace","kind":"traceparent","traceId":"fedcba9876543210fedcba9876543210","spanId":"fedcba9876543210","sampled":false,"text":"00-fedcba9876543210fedcba9876543210-fedcba9876543210-00"}
+]}

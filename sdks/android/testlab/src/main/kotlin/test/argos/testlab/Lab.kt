@@ -15,6 +15,8 @@ import test.argos.sdk.ArgosClient
 import test.argos.sdk.ArgosConfiguration
 import test.argos.sdk.ArgosDestination
 import test.argos.sdk.ArgosSeverity
+import test.argos.sdk.ArgosSpan
+import test.argos.sdk.ArgosSpanStatus
 
 private const val PRIVATE_TEXT = "synthetic private message"
 private const val PRIVATE_TOKEN = "synthetic-private-token"
@@ -59,6 +61,10 @@ class Lab(context: Context, private val settings: Bundle) {
                     "breadcrumbs[].name" to listOf("Checkout", "checkout.open"),
                     "attributes.phase" to listOf("checkout"),
                     "payload.route" to listOf("/items/{item}"),
+                    "payload.name" to listOf("checkout", "payment", "tapped"),
+                    "payload.definition" to listOf("onboarding"),
+                    "payload.version" to listOf("1"),
+                    "payload.step" to listOf("profile", "avatar"),
                 ),
                 consent = settings.getString("ARGOS_CONSENT") != "false",
                 destination = destination,
@@ -73,6 +79,10 @@ class Lab(context: Context, private val settings: Bundle) {
                 hangThresholdMilliseconds = settings.getString("ARGOS_HANG_THRESHOLD")?.toLong() ?: 5000,
                 captureNetwork = settings.getString("ARGOS_NETWORK") == "true",
                 capturePerformance = settings.getString("ARGOS_PERFORMANCE") == "true",
+                captureTraces = settings.getString("ARGOS_TRACES") == "true",
+                traceSampleRate = settings.getString("ARGOS_TRACE_RATE")?.toDouble() ?: 1.0,
+                captureFlows = settings.getString("ARGOS_FLOWS") == "true",
+                remoteConfiguration = settings.getString("ARGOS_REMOTE") == "true",
             ),
         )
         client.start()
@@ -97,8 +107,8 @@ class Lab(context: Context, private val settings: Bundle) {
     }
 
     /** Asks for an address and records the request. */
-    fun get(address: String) {
-        val request = client.startRequest("GET", address)
+    fun get(address: String, span: ArgosSpan? = null) {
+        val request = client.startRequest("GET", address, span)
         try {
             val connection = URL(address).openConnection() as HttpURLConnection
             connection.connectTimeout = 5000
@@ -129,12 +139,15 @@ class Lab(context: Context, private val settings: Bundle) {
             .put("losses", JSONObject(status.losses))
             .put("storageFailures", status.storageFailures)
             .put("suspended", status.suspended)
+            .put("configurationVersion", status.configurationVersion)
             .toString()
     }
 
     /** Runs the scenario named by the intent, away from the main thread. */
     fun run(scenario: String) {
         val count = settings.getString("ARGOS_COUNT")?.toInt() ?: 1
+        // What the server says comes before what the scenario does.
+        if (settings.getString("ARGOS_REMOTE") == "true") client.refreshConfiguration().get(60, TimeUnit.SECONDS)
         when (scenario) {
             // One handled error, then `ARGOS_COUNT` log entries.
             "capture", "hold" -> {
@@ -160,6 +173,31 @@ class Lab(context: Context, private val settings: Bundle) {
                 get("$target/items/42?token=$PRIVATE_TOKEN")
                 get("$target/accounts/$PRIVATE_ACCOUNT")
                 get("http://127.0.0.1:9/items/$PRIVATE_ACCOUNT")
+                send()
+            }
+            // A trace of two spans and a request made within it.
+            "trace" -> {
+                val target = settings.getString("ARGOS_TARGET")!!
+                val root = client.startTrace("checkout")
+                val child = root.startSpan("payment")
+                get("$target/items/42", child)
+                child.end(ArgosSpanStatus.OK)
+                root.end(ArgosSpanStatus.OK)
+                send()
+            }
+            // Three flows: one completed, one abandoned, one left open, and a named event.
+            "flow" -> {
+                client.startFlow("onboarding", "1")?.let {
+                    it.step("profile")
+                    it.step("avatar")
+                    it.complete()
+                }
+                client.startFlow("onboarding", "1")?.let {
+                    it.step("profile")
+                    it.abandon()
+                }
+                client.startFlow("onboarding", "1")?.step("profile")
+                client.captureEvent("tapped")
                 send()
             }
             "context" -> {

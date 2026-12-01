@@ -76,13 +76,23 @@ public struct ArgosConfiguration: Sendable {
     /// Reports the cold start, and for each period in the foreground the slow and
     /// frozen frames, the memory and the processor use.
     public var capturePerformance: Bool
+    /// Records the spans started with `startTrace` and `startSpan`. A new trace is
+    /// kept with this probability, from 0 to 1.
+    public var captureTraces: Bool
+    public var traceSampleRate: Double
+    /// Records the flows started with `startFlow`.
+    public var captureFlows: Bool
+    /// Reads the configuration the server gives this project's SDKs, which can
+    /// only switch modules off and lower limits.
+    public var remoteConfiguration: Bool
 
     public init(application: ArgosApplication, catalog: [String: [String]] = [:], consent: Bool = false,
                 destination: ArgosDestination? = nil, captureUncaughtExceptions: Bool = false,
                 deviceContext: Bool = false, trackLifecycle: Bool = true, automaticSessions: Bool = true,
                 sessionTimeout: TimeInterval = 30 * 60, captureSystemDiagnostics: Bool = false,
                 detectHangs: Bool = false, hangThreshold: TimeInterval = 5, captureNetwork: Bool = false,
-                networkEventsPerMinute: Int = 600, capturePerformance: Bool = false) {
+                networkEventsPerMinute: Int = 600, capturePerformance: Bool = false, captureTraces: Bool = false,
+                traceSampleRate: Double = 1, captureFlows: Bool = false, remoteConfiguration: Bool = false) {
         self.application = application
         self.catalog = catalog
         self.consent = consent
@@ -98,6 +108,10 @@ public struct ArgosConfiguration: Sendable {
         self.captureNetwork = captureNetwork
         self.networkEventsPerMinute = networkEventsPerMinute
         self.capturePerformance = capturePerformance
+        self.captureTraces = captureTraces
+        self.traceSampleRate = traceSampleRate
+        self.captureFlows = captureFlows
+        self.remoteConfiguration = remoteConfiguration
     }
 }
 
@@ -121,6 +135,8 @@ public enum ArgosConfigurationError: Error, Equatable {
     case invalidHangThreshold
     /// The network limit is not from one to six thousand a minute.
     case invalidNetworkLimit
+    /// The trace sample rate is not a number from 0 to 1.
+    case invalidSampleRate
 }
 
 public enum ArgosState: String, Sendable {
@@ -146,4 +162,6 @@ public struct ArgosStatus: Sendable, Equatable {
     public let storageFailures: Int
     /// The server refused the collection key; sending resumes with a new client.
     public let suspended: Bool
+    /// The version of the server's configuration in force, or 0 for none.
+    public let configurationVersion: Int
 }

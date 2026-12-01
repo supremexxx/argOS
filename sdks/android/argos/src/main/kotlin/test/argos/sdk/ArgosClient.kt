@@ -72,8 +72,17 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     private val watchdog = parts.watchdog.takeIf { configuration.detectHangs }
     private val hangThreshold = configuration.hangThresholdMilliseconds
 
-    /** Null when requests are not recorded. */
-    private val networkLimit = configuration.networkEventsPerMinute.takeIf { configuration.captureNetwork }
+    /** The modules the application asked for, and its own limits. */
+    private val asked = buildSet {
+        if (configuration.captureNetwork) add("network")
+        if (configuration.captureTraces) add("traces")
+        if (configuration.captureFlows) add("flows")
+        if (configuration.capturePerformance) add("performance")
+        if (configuration.detectHangs) add("hangs")
+        if (configuration.captureSystemDiagnostics) add("diagnostics")
+    }
+    private val localNetworkLimit = configuration.networkEventsPerMinute
+    private val localTraceRate = configuration.traceSampleRate
     private val routes = catalog.values("payload.route")
 
     /** The server's own origin, whose delivery requests are never recorded. */
@@ -120,8 +129,21 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     private var networkWindow = 0L
     private var networkCount = 0
 
-    /** Requests over the limit, not yet counted in the queue. */
-    private var networkDropped = 0
+    /** Events given up that the queue does not know of yet, by reason. */
+    private val dropped = LinkedHashMap<String, Int>()
+
+    /** The server's configuration in force, and what it leaves of what the application asked for. */
+    private var kept: RemoteConfiguration? = null
+    private var effective = EffectiveConfiguration(
+        asked, configuration.traceSampleRate, configuration.networkEventsPerMinute, null,
+    )
+
+    /** Nothing is read before this, in Unix milliseconds. */
+    private var configurationDue = 0L
+    private val readsConfiguration = configuration.remoteConfiguration && parts.transport != null
+
+    /** The open flows, kept with the queue. */
+    private var flows = FlowState()
 
     /** The period in the foreground being measured. */
     private var period: PerformancePeriod? = null
@@ -164,6 +186,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             phase = Phase.STARTED
             openQueue()
             if (transport != null) startDelivery(transport)
+            loadConfiguration()
             beginSessions()
         }
         if (capturesUncaught) UncaughtExceptions.observe(this)
@@ -174,8 +197,10 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             val stop = lifecycle?.invoke(this)
             lock.withLock { if (phase == Phase.STARTED) stopObserving = stop else stop?.invoke() }
         }
-        val stop = watchdog?.invoke(this, hangThreshold)
-        lock.withLock { if (phase == Phase.STARTED) stopWatching = stop else stop?.invoke() }
+        // Made where it is kept, so that a configuration read at the same time cannot make a second.
+        lock.withLock {
+            if (phase == Phase.STARTED && stopWatching == null && allows("hangs")) stopWatching = watchdog?.invoke(this, hangThreshold)
+        }
     }
 
     /**
@@ -186,7 +211,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         UncaughtExceptions.forget(this)
         lock.withLock {
             if (phase == Phase.STOPPED) return
-            saveNetworkLosses()
+            saveLosses()
             endPeriod()
             drive(SessionInput.SHUTDOWN)
             phase = Phase.STOPPED
@@ -225,7 +250,9 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             sessions = null
             breadcrumbs.clear()
             attributes.clear()
-            networkDropped = 0
+            dropped.clear()
+            flows = FlowState()
+            forgetConfiguration()
             discardPeriod()
             remember(null)
             purgeRequired = true
@@ -326,6 +353,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         // Wrapped, as there may be no stored session to read.
         val stored = attempt { listOf(queue.session()) } ?: return
         sessions = SessionState(session = stored.single())
+        flows = attempt { listOf(queue.note(FLOWS_NOTE)) }?.single()?.let(FlowState::parse) ?: FlowState()
         val found = findDiagnostics()
         // A confirmed crash of the session's process ends the session as crashed.
         stored.single()?.let { session ->
@@ -348,7 +376,12 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
      * before consent was given. The lock is held.
      */
     private fun findDiagnostics(): List<Diagnostic> {
-        val source = diagnostics ?: return emptyList()
+        val source = diagnostics?.takeIf { allows("diagnostics") }
+        if (source == null) {
+            // What the system recorded while the reports were switched off is never reported.
+            if (diagnostics != null) attempt { queue.commit(emptyList(), SessionUpdate.Keep, mapOf(REPORTED_NOTE to now().toString())) }
+            return emptyList()
+        }
         return try {
             val since = queue.note(REPORTED_NOTE)?.toLongOrNull() ?: queue.note(CONSENT_NOTE)?.toLongOrNull()
             if (since == null) {
@@ -401,6 +434,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
 
     /** Records that the main thread is not answering, with its stack. */
     internal fun captureHang(stack: Array<StackTraceElement>) {
+        if (!lock.withLock { allows("hangs") }) return
         capture(HANG_PATIENCE) { event ->
             event["severity"] = "warning"
             event["payload"] = CrashReport(
@@ -438,16 +472,42 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             val time = now()
             val result = SessionMachine.step(current, input, time, { makeId().toString() }, sessionRules)
             sessions = result.state
-            val events = result.events.mapNotNull { reported ->
-                // A session event belongs to the session it reports, even one that ended.
-                val around = surroundings().copy(sessionId = reported.sessionId)
-                build(around, reported.at, time) { event ->
-                    event["payload"] = reported.payload
-                    reported.type
-                }?.second
+            // Flows switched off are forgotten without a word.
+            var state = if (allows("flows")) flows else FlowState()
+            val events = ArrayList<PendingEvent>()
+            fun historic(type: String, sessionId: String?, at: Long, payload: Map<String, String>) {
+                // An event belongs to the session it reports, even one that ended.
+                val around = surroundings().copy(sessionId = sessionId)
+                build(around, at, time) { event ->
+                    event["payload"] = payload
+                    type
+                }?.second?.let(events::add)
             }
-            if (events.isNotEmpty() || result.state.session != current.session) {
-                attempt { queue.commit(events, SessionUpdate.Save(result.state.session)) }
+            fun settle(reported: List<FlowEvent>) = reported.forEach { historic(it.type, it.sessionId, it.at, it.payload) }
+            for (reported in result.events) {
+                // The flows of a session that ends are abandoned just before it.
+                if (reported.type == "session.end" && reported.sessionId != null) {
+                    val ended = FlowMachine.step(state, FlowInput.SessionEnd(reported.sessionId), reported.at)
+                    state = ended.state
+                    settle(ended.events)
+                }
+                historic(reported.type, reported.sessionId, reported.at, reported.payload)
+            }
+            // What no session held goes with the run that left it, or with this one.
+            val leaving = when (input) {
+                SessionInput.LAUNCH -> FlowInput.Launch
+                SessionInput.SHUTDOWN -> FlowInput.Shutdown
+                else -> null
+            }
+            if (leaving != null) {
+                val left = FlowMachine.step(state, leaving, time)
+                state = left.state
+                settle(left.events)
+            }
+            val changed = state != flows
+            if (events.isNotEmpty() || result.state.session != current.session || changed) {
+                val notes = if (changed) mapOf(FLOWS_NOTE to String(Json.encode(state.toMap()), Charsets.UTF_8)) else emptyMap()
+                if (attempt { queue.commit(events, SessionUpdate.Save(result.state.session), notes) } != null) flows = state
             }
             remember(result.state.session?.id)
         } catch (_: Exception) {
@@ -457,8 +517,8 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
 
     public fun status(): ArgosStatus = lock.withLock {
         val losses = LinkedHashMap(queue.losses)
-        if (networkDropped > 0) losses[NETWORK_LOSS] = (losses[NETWORK_LOSS] ?: 0) + networkDropped
-        ArgosStatus(currentState(), consent, queue.pending, losses, storageFailures, suspended)
+        for ((code, count) in dropped) losses[code] = (losses[code] ?: 0) + count
+        ArgosStatus(currentState(), consent, queue.pending, losses, storageFailures, suspended, kept?.version ?: 0)
     }
 
     // Capture
@@ -496,7 +556,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
      */
     private fun beginPeriod() {
         val source = performance ?: return
-        if (period != null || !inForeground || !collecting) return
+        if (period != null || !inForeground || !collecting || !allows("performance")) return
         try {
             val created = PerformancePeriod(source.uptimeMilliseconds, source.processorMilliseconds)
             source.memory?.let { created.add(PerformanceSample.Memory(it)) }
@@ -549,6 +609,103 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         return measure.type
     }
 
+    // Configuration in force
+
+    /**
+     * Reads the server's configuration now, whatever the schedule, and returns the
+     * status afterwards. Without the setting, a destination and consent, it reads
+     * nothing. Do not wait for it on the main thread.
+     */
+    public fun refreshConfiguration(): Future<ArgosStatus> = lock.withLock {
+        val thread = executor
+        if (!collecting || transport == null || thread == null) return@withLock FutureTask { status() }.also { it.run() }
+        FutureTask {
+            readConfiguration(transport, true)
+            status()
+        }.also(thread::execute)
+    }
+
+    /**
+     * The configuration kept with the queue, applied before collection begins so
+     * that nothing it switched off starts. The lock is held.
+     */
+    private fun loadConfiguration() {
+        if (!readsConfiguration) return
+        val text = attempt { listOf(queue.note(CONFIGURATION_NOTE)) }?.single() ?: return
+        RemoteConfiguration.read(text.toByteArray(Charsets.UTF_8))?.let(::use)
+    }
+
+    private fun forgetConfiguration() {
+        kept = null
+        configurationDue = 0
+        effective = EffectiveConfiguration(asked, localTraceRate, localNetworkLimit, null)
+    }
+
+    /** Makes a document the one in force. The lock is held. */
+    private fun use(document: RemoteConfiguration) {
+        kept = document
+        effective = EffectiveConfiguration(asked, localTraceRate, localNetworkLimit, document)
+    }
+
+    /** Starts and stops what the configuration in force allows. The lock is held. */
+    private fun reconcile() {
+        if (allows("performance")) beginPeriod() else discardPeriod()
+        if (!allows("flows") && flows.flows.isNotEmpty()) {
+            flows = FlowState()
+            val empty = String(Json.encode(flows.toMap()), Charsets.UTF_8)
+            attempt { queue.commit(emptyList(), SessionUpdate.Keep, mapOf(FLOWS_NOTE to empty)) }
+        }
+        if (!allows("hangs")) {
+            stopWatching?.invoke()
+            stopWatching = null
+        } else if (stopWatching == null && watchdog != null && phase == Phase.STARTED) {
+            stopWatching = watchdog.invoke(this, hangThreshold)
+        }
+    }
+
+    /**
+     * Asks for the document when it is due, with the same key as deliveries, and
+     * keeps it when it is valid and not older than the one in force.
+     */
+    private fun readConfiguration(transport: Transport, force: Boolean) {
+        val epoch = lock.withLock {
+            val time = now()
+            if (!readsConfiguration || !collecting || suspended || !(force || time >= configurationDue)) return@withLock null
+            // Not again at once, whatever the answer.
+            configurationDue = time + CONFIGURATION_RETRY
+            consentEpoch
+        } ?: return
+        val response = transport.get(RemoteConfiguration.PATH) ?: return
+        lock.withLock {
+            if (!collecting || consentEpoch != epoch) return
+            val time = now()
+            when (response.status) {
+                200 -> {
+                    configurationDue = time + CONFIGURATION_INTERVAL
+                    val document = RemoteConfiguration.read(response.body, kept?.version ?: 0) ?: return
+                    // The same document again changes nothing.
+                    if (document == kept) return
+                    val text = String(response.body, Charsets.UTF_8)
+                    if (attempt { queue.commit(emptyList(), SessionUpdate.Keep, mapOf(CONFIGURATION_NOTE to text)) } == null) return
+                    use(document)
+                    reconcile()
+                }
+                // A server with no document for this project, or no such route.
+                404 -> configurationDue = time + CONFIGURATION_INTERVAL
+            }
+        }
+    }
+
+    /**
+     * Whether a module is on: the application asked for it and the server's
+     * configuration has not switched it off. The lock is held.
+     */
+    private fun allows(module: String): Boolean = module in effective.modules
+
+    /** The requests allowed a minute, or null when requests are not recorded. The lock is held. */
+    private val networkLimit: Int?
+        get() = if (allows("network")) effective.networkEventsPerMinute else null
+
     // Network
 
     /**
@@ -556,9 +713,10 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
      * Only the template listed under `payload.route` that matches the path is
      * recorded, never the address.
      */
-    public fun startRequest(method: String, url: String): ArgosRequest {
+    @JvmOverloads
+    public fun startRequest(method: String, url: String, span: ArgosSpan? = null): ArgosRequest {
         val (collected, epoch) = lock.withLock { collecting to consentEpoch }
-        return ArgosRequest(this, method.uppercase(Locale.US), if (collected) route(url) else null, epoch)
+        return ArgosRequest(this, method.uppercase(Locale.US), if (collected) route(url) else null, epoch, span)
     }
 
     /**
@@ -574,10 +732,14 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         failure: ArgosNetworkFailure? = null,
         requestBytes: Long? = null,
         responseBytes: Long? = null,
+        span: ArgosSpan? = null,
     ): UUID? {
         val route = route(url) ?: return null
         return record(
-            NetworkCall(method.uppercase(Locale.US), route, durationMilliseconds, status, failure, requestBytes, responseBytes),
+            NetworkCall(
+                method.uppercase(Locale.US), route, durationMilliseconds, status, failure, requestBytes, responseBytes,
+                span?.ids()?.takeIf { span.isSampled },
+            ),
         )
     }
 
@@ -586,7 +748,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
      * is off, it is not a web request, or it delivers events of this client.
      */
     private fun route(url: String): String? {
-        if (networkLimit == null) return null
+        if (lock.withLock { networkLimit } == null) return null
         val target = RequestTarget.parse(url) ?: return null
         if (target.origin == ownOrigin && target.path == Destination.PATH) return null
         return Routes.match(routes, target.path)
@@ -598,21 +760,141 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             lock.withLock { collecting && (epoch == null || epoch == consentEpoch) && admitRequest() }
         if (!admitted) return null
         return capture(null) { event ->
+            call.ids?.let { (trace, span) ->
+                event["trace_id"] = trace
+                event["span_id"] = span
+            }
             event["payload"] = call.payload()
             call.type
         }
+    }
+
+    // Traces
+
+    /**
+     * Starts a trace, whose first span this is, and decides once whether the trace
+     * is kept. Pass the span to what runs within it, add its `traceparent` to the
+     * requests it makes, and end it.
+     */
+    public fun startTrace(name: String): ArgosSpan = makeSpan(name, null)
+
+    /** Starts a span within another, in the same trace and with the same fate. */
+    public fun startSpan(name: String, parent: ArgosSpan): ArgosSpan = makeSpan(name, parent)
+
+    private fun makeSpan(name: String, parent: ArgosSpan?): ArgosSpan {
+        val (collected, epoch, recording, rate) = lock.withLock {
+            Quadruple(collecting, consentEpoch, collecting && allows("traces"), effective.traceSampleRate)
+        }
+        val traceId = parent?.traceId ?: makeHex()
+        // Outside collection nothing is kept, and downstream is told so.
+        val sampled = parent?.isSampled ?: (recording && Tracing.isSampled(traceId, rate))
+        return ArgosSpan(this, name, traceId, makeHex().takeLast(16), parent?.spanId, sampled, epoch, recording && collected)
+    }
+
+    private data class Quadruple(val first: Boolean, val second: Int, val third: Boolean, val fourth: Double)
+
+    private fun makeHex(): String = makeId().toString().replace("-", "")
+
+    /** A span that ended: queued when its trace is kept, otherwise counted. */
+    internal fun record(call: SpanCall, epoch: Int): UUID? {
+        val admitted = lock.withLock {
+            if (!call.recording || !collecting || epoch != consentEpoch || !allows("traces")) return@withLock null
+            if (!call.sampled) dropped["sampled_out"] = (dropped["sampled_out"] ?: 0) + 1
+            call.sampled
+        }
+        if (admitted != true) return null
+        return capture(null) { event ->
+            event["trace_id"] = call.traceId
+            event["span_id"] = call.spanId
+            event["payload"] = call.payload()
+            "trace.span"
+        }
+    }
+
+    // Flows and events
+
+    /**
+     * Starts a flow, a journey through named steps, and returns it, or null when
+     * flows are off, collection is, or too many flows are open. List its
+     * definition, version and steps under `payload.definition`, `payload.version`
+     * and `payload.step`. A flow the application does not end is reported as
+     * abandoned, as inferred, when its session ends or the application next starts.
+     */
+    public fun startFlow(definition: String, version: String): ArgosFlow? = lock.withLock {
+        if (!allows("flows") || !collecting) return@withLock null
+        val id = makeId().toString()
+        val start = FlowInput.Start(id, listed("payload.definition", definition), listed("payload.version", version), sessions?.session?.id)
+        commitFlow(start, null)?.let { ArgosFlow(this, id, consentEpoch) }
+    }
+
+    /** One step, end or abandonment of a flow, while the consent it began under lasts. */
+    internal fun advance(input: FlowInput, epoch: Int): UUID? = lock.withLock {
+        commitFlow(if (input is FlowInput.Step) input.copy(name = listed("payload.step", input.name)) else input, epoch)
+    }
+
+    /**
+     * A label as the privacy filter would keep it. The state of a flow is stored
+     * before any event is, so it holds only what the catalog lists. The lock is held.
+     */
+    private fun listed(path: String, value: String): String = if (catalog.allows(path, value)) value else PrivacyFilter.MARKER
+
+    /**
+     * Applies one input to the flows, and queues what it reports with the new
+     * state, all or nothing. The lock is held.
+     */
+    private fun commitFlow(input: FlowInput, epoch: Int?): UUID? {
+        if (!collecting || !allows("flows") || (epoch ?: consentEpoch) != consentEpoch || !ready()) return null
+        return try {
+            val time = now()
+            val result = FlowMachine.step(flows, input, time)
+            if (result.refused) {
+                dropped["flow_limit"] = (dropped["flow_limit"] ?: 0) + 1
+                return null
+            }
+            val built = result.events.mapNotNull { reported ->
+                build(surroundings().copy(sessionId = reported.sessionId), reported.at, time) { event ->
+                    event["payload"] = reported.payload
+                    reported.type
+                }
+            }
+            if (built.isEmpty()) return null
+            var update: SessionUpdate = SessionUpdate.Keep
+            val current = sessions
+            if (current?.session != null) {
+                val next = SessionMachine.step(current, SessionInput.CAPTURE, time, { "" }, sessionRules).state
+                sessions = next
+                update = SessionUpdate.Save(next.session)
+            }
+            val note = String(Json.encode(result.state.toMap()), Charsets.UTF_8)
+            val held = attempt { queue.commit(built.map { it.second }, update, mapOf(FLOWS_NOTE to note)) } ?: return null
+            // The state is written whether or not every event could be held.
+            flows = result.state
+            if (held) built.first().first else null
+        } catch (_: Exception) {
+            storageFailures++
+            null
+        }
+    }
+
+    /**
+     * Records a named event of the application and returns its event ID, or null
+     * when nothing was queued. List the name under `payload.name`.
+     */
+    public fun captureEvent(name: String): UUID? = capture(null) { event ->
+        event["payload"] = mapOf("name" to name)
+        "custom.event"
     }
 
     /** Counts one more request in this minute. The lock is held. */
     private fun admitRequest(): Boolean {
         val time = now()
         if (time < networkWindow || time - networkWindow >= 60_000) {
-            saveNetworkLosses()
+            saveLosses()
             networkWindow = time
             networkCount = 0
         }
         if (networkCount >= (networkLimit ?: 0)) {
-            networkDropped++
+            dropped[NETWORK_LOSS] = (dropped[NETWORK_LOSS] ?: 0) + 1
             return false
         }
         networkCount++
@@ -620,9 +902,10 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     }
 
     /** The lock is held. */
-    private fun saveNetworkLosses() {
-        if (networkDropped == 0 || !collecting || !ready()) return
-        if (attempt { queue.apply(listOf(QueueChange.Lose(NETWORK_LOSS, networkDropped))) } != null) networkDropped = 0
+    private fun saveLosses() {
+        if (dropped.isEmpty() || !collecting || !ready()) return
+        val changes = dropped.map { (code, count) -> QueueChange.Lose(code, count) }
+        if (attempt { queue.apply(changes) } != null) dropped.clear()
     }
 
     /** Saves an exception that is about to end the process. A later run sends it. */
@@ -774,7 +1057,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
      * wait for the result on the main thread.
      */
     public fun flush(): Future<ArgosStatus> = lock.withLock {
-        saveNetworkLosses()
+        saveLosses()
         queued?.let { return it }
         val thread = executor
         if (!collecting || transport == null || thread == null) {
@@ -799,6 +1082,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     }
 
     private fun deliver(transport: Transport) {
+        readConfiguration(transport, false)
         // Groups left to send after a request that was too large or refused.
         val groups = ArrayList<List<String>>()
         repeat(REQUESTS_PER_FLUSH) {
@@ -913,6 +1197,10 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         private val HANG_THRESHOLDS = 250L..600_000L
         private const val HANG_PATIENCE = 1000L
         private const val NETWORK_LOSS = "rate_limited"
+        private const val FLOWS_NOTE = "flows"
+        private const val CONFIGURATION_NOTE = "remote_config"
+        private const val CONFIGURATION_INTERVAL = 6 * 3600 * 1000L
+        private const val CONFIGURATION_RETRY = 15 * 60 * 1000L
         private const val YEAR_MILLISECONDS = 366L * 24 * 3600 * 1000
 
         /** Validates the application and catalog, adding the build constants. */
@@ -957,6 +1245,9 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             }
             if (configuration.hangThresholdMilliseconds !in HANG_THRESHOLDS) {
                 throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_HANG_THRESHOLD)
+            }
+            if (!(configuration.traceSampleRate in 0.0..1.0)) {
+                throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_SAMPLE_RATE)
             }
             if (configuration.networkEventsPerMinute !in 1..6000) {
                 throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_NETWORK_LIMIT)

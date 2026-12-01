@@ -22,6 +22,12 @@ class VectorTest {
     @Test fun sessionsMatchTheReference() = VectorRunner.sessions(vectorFile("sessions.json"))
 
     @Test fun routesMatchTheReference() = VectorRunner.routes(vectorFile("routes.json"))
+
+    @Test fun flowsMatchTheReference() = VectorRunner.flows(vectorFile("flows.json"))
+
+    @Test fun tracesMatchTheReference() = VectorRunner.traces(vectorFile("traces.json"))
+
+    @Test fun remoteConfigurationMatchesTheReference() = VectorRunner.remoteConfiguration(vectorFile("remote-config.json"))
 }
 
 class PrivacyLimitTest {
@@ -51,7 +57,7 @@ class PrivacyLimitTest {
 
     @Test fun familiesNotYetImplementedAreRefused() {
         val input = event(0)
-        input["event_type"] = "custom.event"
+        input["event_type"] = "metrics.value"
         input["payload"] = mapOf("name" to "n")
         assertNull(PrivacyFilter.filter(input, PrivacyCatalog()))
     }

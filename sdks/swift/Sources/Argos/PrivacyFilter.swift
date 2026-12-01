@@ -1,7 +1,7 @@
 // Port of `protocol/contracts/v1/privacy.mjs`, checked against the shared
 // vectors. Only the paths described here may reach storage. The error, crash,
-// log, session, lifecycle, navigation, network and performance families are
-// implemented; every other family is refused.
+// log, session, lifecycle, navigation, network, performance, trace, flow and
+// custom families are implemented; every other family is refused.
 
 enum PrivacyFilter {
     static let marker = "[redacted]"
@@ -55,7 +55,11 @@ enum PrivacyFilter {
         "lifecycle": .object([("transition", .checked)]),
         "navigation": .object([("screen", .label)]),
         "network": network,
-        "performance": performance
+        "performance": performance,
+        "trace": .object([("name", .label), ("duration_ms", .checked), ("status", .checked), ("parent_span_id", .checked)]),
+        "flow": .object([("instance_id", .checked), ("definition", .label), ("version", .label), ("step", .label),
+                         ("abandon_kind", .checked)]),
+        "custom": .object([("name", .label)])
     ]
     private static let common: [(String, Rule)] = [
         ("schema_version", .checked), ("event_id", .checked), ("event_type", .checked), ("timestamp", .checked),

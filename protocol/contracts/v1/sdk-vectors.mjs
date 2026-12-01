@@ -7,6 +7,9 @@ import { pathToFileURL } from "node:url";
 import { planDelivery } from "./acknowledgment.mjs";
 import { createPrivacyPolicy, filterForPersistence } from "./privacy.mjs";
 import { matchRoute } from "./routes.mjs";
+import { emptyFlowState, flowStep, maxOpenFlows } from "./flows.mjs";
+import { applyRemoteConfig, modules as remoteModules, readRemoteConfig } from "./remote-config.mjs";
+import { isSampled, traceparent } from "./traces.mjs";
 import { emptySessionState, sessionStep } from "./sessions.mjs";
 
 export const vectorsDirectory = new URL("../../fixtures/v1/sdk/", import.meta.url);
@@ -287,6 +290,59 @@ function privacyCases() {
     refuse("empty listed " + key, measure("cpu", { [key]: "" }), { family: "performance", catalog: { ...performanceCatalog, ["payload." + key]: [""] } });
   }
 
+  const ids = { trace_id: "0123456789abcdef0123456789abcdef", span_id: "0123456789abcdef" };
+  const tracing = { family: "trace", catalog: { ...catalog, "payload.name": ["checkout"] } };
+  const span = changes => ({
+    ...error, ...ids, event_type: "trace.span", severity: "info",
+    payload: { name: "checkout", duration_ms: 12.5, status: "ok", ...changes }
+  });
+  keep("span", span({ parent_span_id: "fedcba9876543210" }), tracing);
+  keep("span without a parent", span({}), tracing);
+  for (const status of ["unset", "ok", "error"]) keep("span status " + status, span({ status }), tracing);
+  keep("span with an unlisted name and extra data", span({ name: canary, attributes: { secret: canary }, events: [canary] }), tracing);
+  keep("zero duration", span({ duration_ms: 0 }), tracing);
+  refuse("span without a trace", { ...span({}), trace_id: undefined }, tracing);
+  refuse("span without an identifier", { ...span({}), span_id: undefined }, tracing);
+  for (const [name, value] of [["upper case", "0123456789ABCDEF"], ["too short", "0123456789abcde"], ["all zeros", "0000000000000000"], ["as a number", 1]]) {
+    refuse("span identifier " + name, { ...span({}), span_id: value }, tracing);
+    refuse("parent identifier " + name, span({ parent_span_id: value }), tracing);
+  }
+  refuse("trace identifier of the wrong length", { ...span({}), trace_id: "0123456789abcdef" }, tracing);
+  refuse("unknown status", span({ status: "fine" }), tracing);
+  refuse("negative span duration", span({ duration_ms: -1 }), tracing);
+  refuse("span duration as text", span({ duration_ms: canary }), tracing);
+  for (const key of ["name", "duration_ms", "status"]) refuse("span without " + key, span({ [key]: undefined }), tracing);
+  refuse("empty listed span name", span({ name: "" }), { family: "trace", catalog: { ...catalog, "payload.name": [""] } });
+  refuse("unknown trace type", { ...span({}), event_type: "trace.other" }, tracing);
+
+  const flowCatalog = { ...catalog, "payload.definition": ["onboarding"], "payload.version": ["1"], "payload.step": ["profile"] };
+  const flows = { family: "flow", catalog: flowCatalog };
+  const flow = (type, changes = {}) => ({
+    ...error, event_type: "flow." + type, severity: "info",
+    payload: { instance_id: uuid(50), definition: "onboarding", version: "1", ...changes }
+  });
+  keep("flow start", flow("start"), flows);
+  keep("flow step", flow("step", { step: "profile" }), flows);
+  keep("flow complete", flow("complete", { step: "profile" }), flows);
+  for (const kind of ["explicit", "inferred"]) keep("flow abandon " + kind, flow("abandon", { abandon_kind: kind, step: "profile" }), flows);
+  keep("unlisted flow labels and extra data", flow("step", { definition: canary, version: canary, step: canary, user: canary }), flows);
+  keep("uppercase instance identifier", flow("start", { instance_id: uuid(50).toUpperCase() }), flows);
+  refuse("step without a step", flow("step"), flows);
+  refuse("abandon without a kind", flow("abandon"), flows);
+  refuse("unknown abandon kind", flow("abandon", { abandon_kind: "forgotten" }), flows);
+  for (const key of ["instance_id", "definition", "version"]) refuse("flow without " + key, flow("start", { [key]: undefined }), flows);
+  refuse("instance identifier that is not a UUID", flow("start", { instance_id: "x" }), flows);
+  refuse("empty listed flow version", flow("start", { version: "" }), { family: "flow", catalog: { ...flowCatalog, "payload.version": [""] } });
+  refuse("empty listed flow step", flow("step", { step: "" }), { family: "flow", catalog: { ...flowCatalog, "payload.step": [""] } });
+  refuse("unknown flow type", flow("pause"), flows);
+
+  const custom = { family: "custom", catalog: { ...catalog, "payload.name": ["tapped"] } };
+  const named = changes => ({ ...error, event_type: "custom.event", payload: { name: "tapped", ...changes } });
+  keep("custom event", named({}), custom);
+  keep("custom event with an unlisted name and extra data", named({ name: canary, value: canary }), custom);
+  refuse("custom event without a name", named({ name: undefined }), custom);
+  refuse("custom event with an empty listed name", named({ name: "" }), { family: "custom", catalog: { ...catalog, "payload.name": [""] } });
+
   return cases;
 }
 
@@ -324,6 +380,177 @@ function sessionCases() {
   add("a manual session is also found interrupted", [step("start", 0, ["session.start:started"], 1), step("launch", 5, ["session.end:unknown:interrupted"])], manual);
   add("another timeout", [step("foreground", 0, started, 1), step("background", 1, left), step("foreground", 2, ["session.end:ended:timeout", ...started], 2)], { timeoutMs: minute });
   return cases;
+}
+
+// Each step's `want` names the events as `type` or `type:kind` for an abandon.
+function flowCases() {
+  const start = Date.parse("2026-12-01T10:00:00Z");
+  const cases = [];
+  const add = (name, steps) => cases.push({ name, steps });
+  const at = seconds => start + seconds * 1000;
+  const flowId = n => uuid(800 + n);
+  const begin = (n, seconds, sessionId, want = ["flow.start"]) => ({
+    input: { kind: "start", now: at(seconds), id: flowId(n), definition: "onboarding", version: "1", ...(sessionId ? { sessionId } : {}) }, want
+  });
+  const next = (kind, n, seconds, want, step) => ({ input: { kind, now: at(seconds), id: flowId(n), ...(step ? { step } : {}) }, want });
+  const other = (kind, seconds, want, extra = {}) => ({ input: { kind, now: at(seconds), ...extra }, want });
+  const s1 = uuid(701), s2 = uuid(702);
+
+  add("a flow runs through its steps and completes", [
+    begin(1, 0, s1), next("step", 1, 1, ["flow.step"], "profile"), next("step", 1, 2, ["flow.step"], "avatar"),
+    next("complete", 1, 3, ["flow.complete"]), next("complete", 1, 4, [])
+  ]);
+  add("a step can be repeated, going back", [
+    begin(1, 0, s1), next("step", 1, 1, ["flow.step"], "a"), next("step", 1, 2, ["flow.step"], "b"), next("step", 1, 3, ["flow.step"], "a"),
+    next("complete", 1, 4, ["flow.complete"])
+  ]);
+  add("a flow is abandoned by the application", [
+    begin(1, 0, s1), next("step", 1, 1, ["flow.step"], "a"), next("abandon", 1, 2, ["flow.abandon:explicit"]), next("abandon", 1, 3, []), next("step", 1, 4, [], "a")
+  ]);
+  add("an unknown instance is nothing", [next("step", 9, 0, [], "a"), next("complete", 9, 1, []), next("abandon", 9, 2, [])]);
+  add("flows run side by side", [
+    begin(1, 0, s1), begin(2, 1, s1), next("step", 2, 2, ["flow.step"], "a"), next("complete", 1, 3, ["flow.complete"]), next("abandon", 2, 4, ["flow.abandon:explicit"])
+  ]);
+  add("the end of a session abandons its flows", [
+    begin(1, 0, s1), begin(2, 1, s2), next("step", 1, 2, ["flow.step"], "a"),
+    other("sessionEnd", 10, ["flow.abandon:inferred"], { sessionId: s1 }), next("complete", 2, 11, ["flow.complete"])
+  ]);
+  add("a flow without a session is not ended with one", [begin(1, 0), other("sessionEnd", 5, [], { sessionId: s1 }), next("complete", 1, 6, ["flow.complete"])]);
+  add("launching abandons what an earlier run left, at its last activity", [
+    begin(1, 0, s1), next("step", 1, 7, ["flow.step"], "a"), begin(2, 3),
+    other("launch", 100, ["flow.abandon:inferred", "flow.abandon:inferred"]), other("launch", 101, [])
+  ]);
+  add("shutting down abandons the rest", [begin(1, 0), begin(2, 1, s1), other("shutdown", 5, ["flow.abandon:inferred", "flow.abandon:inferred"])]);
+  add("withdrawing consent forgets the flows silently", [begin(1, 0, s1), other("withdraw", 1, []), next("step", 1, 2, [], "a"), other("launch", 3, [])]);
+  add("a flow can begin again after it ends", [begin(1, 0, s1), next("complete", 1, 1, ["flow.complete"]), begin(1, 2, s1)]);
+  add("a clock moved back keeps the last activity", [begin(1, 10, s1), next("step", 1, 5, ["flow.step"], "a"), other("launch", 20, ["flow.abandon:inferred"])]);
+  add("the number of open flows is limited", [
+    ...Array.from({ length: maxOpenFlows }, (_, n) => begin(n + 1, n, s1)),
+    begin(maxOpenFlows + 1, maxOpenFlows, s1, []), next("complete", 1, maxOpenFlows + 1, ["flow.complete"]), begin(maxOpenFlows + 1, maxOpenFlows + 2, s1)
+  ]);
+  return cases;
+}
+
+export function flowVectors() {
+  return { cases: flowCases().map(({ steps, ...vector }) => {
+    let state = emptyFlowState();
+    return { ...vector, steps: steps.map(({ input, want }) => {
+      const result = flowStep(state, input);
+      state = result.state;
+      const names = result.events.map(({ event_type, payload }) => payload.abandon_kind ? event_type + ":" + payload.abandon_kind : event_type);
+      assert.deepEqual(names, want, "flow expectation: " + vector.name + " at " + input.kind);
+      return { input, events: result.events, state, ...(result.refused ? { refused: true } : {}) };
+    }) };
+  }) };
+}
+
+// `kind` is `sampling` or `traceparent`.
+function traceCases() {
+  const cases = [];
+  const sampling = (name, traceId, rate, sampled) => cases.push({ name, kind: "sampling", traceId, rate, sampled });
+  const low = digits => "0123456789abcdef0123456789abc".slice(0, 20) + digits;
+  // 2^48 is 0x1000000000000, so a rate of a half keeps identifiers below 0x800000000000.
+  sampling("a rate of one keeps every trace", low("ffffffffffff"), 1, true);
+  sampling("a rate above one keeps every trace", low("ffffffffffff"), 2, true);
+  sampling("a rate of zero keeps none", low("000000000000"), 0, false);
+  sampling("a negative rate keeps none", low("000000000000"), -0.5, false);
+  sampling("a rate that is not a number keeps none", low("000000000000"), null, false);
+  sampling("the lowest identifier is kept at any positive rate", low("000000000000"), 0.0000001, true);
+  sampling("below the threshold", low("7fffffffffff"), 0.5, true);
+  sampling("at the threshold", low("800000000000"), 0.5, false);
+  sampling("above the threshold", low("ffffffffffff"), 0.5, false);
+  sampling("only the last twelve digits count", "ffffffffffffffffffffffff00000000".slice(0, 20) + "000000000001", 0.5, true);
+  sampling("a tenth keeps a low identifier", low("19999999999a"), 0.1, false);
+  sampling("a tenth keeps the identifier just below", low("199999999999"), 0.1, true);
+  const wrap = (name, traceId, spanId, sampled, text) => cases.push({ name, kind: "traceparent", traceId, spanId, sampled, text });
+  wrap("a kept trace", "0123456789abcdef0123456789abcdef", "0123456789abcdef", true, "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01");
+  wrap("a dropped trace", "fedcba9876543210fedcba9876543210", "fedcba9876543210", false, "00-fedcba9876543210fedcba9876543210-fedcba9876543210-00");
+  return cases;
+}
+
+export function traceVectors() {
+  const names = { sampling: "trace sampling", traceparent: "traceparent" };
+  return { cases: traceCases().map(vector => {
+    if (vector.kind === "sampling") {
+      assert.equal(isSampled(vector.traceId, vector.rate), vector.sampled, names.sampling + ": " + vector.name);
+    } else {
+      assert.equal(traceparent(vector.traceId, vector.spanId, vector.sampled), vector.text, names.traceparent + ": " + vector.name);
+    }
+    return vector;
+  }) };
+}
+
+// `config` is what the SDK keeps of a document, or null when it ignores it; the
+// effective values are those after the application's own settings.
+function configCases() {
+  const local = { modules: Object.fromEntries(remoteModules.map(name => [name, true])), traceSampleRate: 1, networkEventsPerMinute: 600 };
+  const cases = [];
+  const doc = (changes = {}) => JSON.stringify({ schema_version: "1.0", version: 3, ...changes });
+  const add = (name, text, want, options = {}) => cases.push({
+    name, local: options.local ?? local, keptVersion: options.keptVersion ?? 0, text, want
+  });
+  const everything = Object.fromEntries(remoteModules.map(name => [name, true]));
+  const effective = (changes = {}, modules = {}) => ({
+    accepted: true, version: 3, modules: { ...everything, ...modules },
+    traceSampleRate: 1, networkEventsPerMinute: 600, ...changes
+  });
+  const ignored = { accepted: false };
+
+  add("a document that restricts nothing", doc(), effective());
+  add("modules switched off", doc({ modules: { network: false, hangs: false } }), effective({}, { network: false, hangs: false }));
+  add("every module switched off", doc({ modules: Object.fromEntries(remoteModules.map(name => [name, false])) }),
+    effective({}, Object.fromEntries(remoteModules.map(name => [name, false]))));
+  add("a module cannot be switched on", doc({ modules: { network: true } }), effective({}, { network: false }),
+    { local: { ...local, modules: { ...local.modules, network: false } } });
+  add("a module the application never asked for stays off", doc(), effective({}, { traces: false }),
+    { local: { ...local, modules: { ...local.modules, traces: false } } });
+  add("unknown modules are ignored", doc({ modules: { sonar: false, network: false } }), effective({}, { network: false }));
+  add("a module value that is not false is ignored", doc({ modules: { network: 0, flows: "no", traces: null, hangs: [] } }), effective());
+  add("modules that are not an object are ignored", doc({ modules: ["network"] }), effective());
+  add("a lower trace rate", doc({ trace_sample_rate: 0.2 }), effective({ traceSampleRate: 0.2 }));
+  add("a trace rate cannot exceed the application's", doc({ trace_sample_rate: 0.9 }), effective({ traceSampleRate: 0.5 }), { local: { ...local, traceSampleRate: 0.5 } });
+  add("a trace rate of zero and of one", doc({ trace_sample_rate: 0 }), effective({ traceSampleRate: 0 }));
+  add("a trace rate above one is ignored", doc({ trace_sample_rate: 1.5 }), effective());
+  add("a negative trace rate is ignored", doc({ trace_sample_rate: -0.1 }), effective());
+  add("a trace rate as text is ignored", doc({ trace_sample_rate: "0.1" }), effective());
+  add("a lower request limit", doc({ network_events_per_minute: 60 }), effective({ networkEventsPerMinute: 60 }));
+  add("a request limit cannot exceed the application's", doc({ network_events_per_minute: 6000 }), effective(), { local: { ...local, networkEventsPerMinute: 600 } });
+  add("a request limit out of range is ignored", doc({ network_events_per_minute: 0 }), effective());
+  add("a fractional request limit is ignored", doc({ network_events_per_minute: 1.5 }), effective());
+  add("a bad field does not spoil the others", doc({ trace_sample_rate: "x", network_events_per_minute: 30, modules: { flows: false } }), effective({ networkEventsPerMinute: 30 }, { flows: false }));
+  add("unknown fields are ignored", doc({ destination: "https://elsewhere.test", consent: true, catalog: { "payload.type": ["X"] } }), effective());
+  add("a minor version is accepted", JSON.stringify({ schema_version: "1.12", version: 3 }), effective());
+  add("another major version is ignored", JSON.stringify({ schema_version: "2.0", version: 3 }), ignored);
+  add("a version of the schema as a number is ignored", JSON.stringify({ schema_version: 1, version: 3 }), ignored);
+  add("a leading zero in the minor version is ignored", JSON.stringify({ schema_version: "1.01", version: 3 }), ignored);
+  add("no version is ignored", JSON.stringify({ schema_version: "1.0" }), ignored);
+  for (const version of [0, -1, 1.5, "3", null, 2 ** 31]) add("version " + JSON.stringify(version) + " is ignored", JSON.stringify({ schema_version: "1.0", version }), ignored);
+  add("the largest version", JSON.stringify({ schema_version: "1.0", version: 2 ** 31 - 1 }), effective({ version: 2 ** 31 - 1 }));
+  add("an older version is ignored", doc({ version: 2 }), ignored, { keptVersion: 3 });
+  add("the same version is read again", doc(), effective(), { keptVersion: 3 });
+  add("a newer version replaces", doc({ version: 4 }), effective({ version: 4 }), { keptVersion: 3 });
+  for (const [name, text] of [
+    ["empty", ""], ["not JSON", "{"], ["an array", "[]"], ["null", "null"], ["a number", "3"], ["text", '"x"'],
+    ["trailing text", doc() + "x"], ["a repeated key", doc().replace("{", '{"version":4,')], ["a repeated nested key", doc({ modules: { network: false } }).replace('"network":false', '"network":false,"network":false')],
+    ["a byte order mark", "\ufeff" + doc()], ["too deep", doc({ deep: JSON.parse("[".repeat(10) + "]".repeat(10)) })]
+  ]) add("a document that is " + name + " is ignored", text, ignored);
+  add("a document of the largest size", doc({ padding: "x".repeat(16 * 1024 - doc({ padding: "" }).length) }), effective());
+  add("a document over the largest size is ignored", doc({ padding: "x".repeat(16 * 1024 - doc({ padding: "" }).length + 1) }), ignored);
+  add("the size counts bytes, not characters", doc({ padding: "é".repeat(8 * 1024) }), ignored);
+  return cases;
+}
+
+export function configVectors() {
+  return { cases: configCases().map(({ want, ...vector }) => {
+    const config = readRemoteConfig(vector.text, vector.keptVersion);
+    assert.equal(config !== null, want.accepted, "config acceptance: " + vector.name);
+    if (config) {
+      const expected = Object.fromEntries(Object.entries(want).filter(([key]) => key !== "accepted" && key !== "version"));
+      assert.equal(config.version, want.version, "config version: " + vector.name);
+      assert.deepEqual(applyRemoteConfig(vector.local, config), expected, "config expectation: " + vector.name);
+    }
+    return { ...vector, want, ...(config ? { effective: applyRemoteConfig(vector.local, config) } : {}) };
+  }) };
 }
 
 export function sessionVectors() {
@@ -542,7 +769,8 @@ export function routeVectors() {
 }
 
 export const vectorFiles = Object.freeze({
-  "privacy.json": privacyVectors, "delivery.json": deliveryVectors, "sessions.json": sessionVectors, "routes.json": routeVectors
+  "privacy.json": privacyVectors, "delivery.json": deliveryVectors, "sessions.json": sessionVectors, "routes.json": routeVectors,
+  "flows.json": flowVectors, "traces.json": traceVectors, "remote-config.json": configVectors
 });
 
 // One case per line keeps reviews readable.

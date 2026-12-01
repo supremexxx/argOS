@@ -36,11 +36,14 @@ public final class ArgosRequest: @unchecked Sendable {
     private let route: String?
     /// The consent under which the request began.
     private let epoch: Int
+    /// The trace the request belongs to.
+    private let span: ArgosSpan?
     private let started = DispatchTime.now()
     private let lock = NSLock()
     private var ended = false
 
-    init(client: ArgosClient, method: String, route: String?, epoch: Int) {
+    init(client: ArgosClient, method: String, route: String?, epoch: Int, span: ArgosSpan?) {
+        self.span = span
         self.client = client
         self.method = method
         self.route = route
@@ -70,7 +73,8 @@ public final class ArgosRequest: @unchecked Sendable {
         guard first, let route else { return nil }
         let elapsed = DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
         let call = NetworkCall(method: method, route: route, milliseconds: Double(elapsed) / 1_000_000, status: status,
-                               failure: failure, requestBytes: requestBytes, responseBytes: responseBytes)
+                               failure: failure, requestBytes: requestBytes, responseBytes: responseBytes,
+                               traceID: span?.keptTraceID, spanID: span?.keptSpanID)
         return client?.record(call, under: epoch)
     }
 }
@@ -84,6 +88,8 @@ struct NetworkCall: Sendable {
     let failure: ArgosNetworkFailure?
     let requestBytes: Int64?
     let responseBytes: Int64?
+    var traceID: String? = nil
+    var spanID: String? = nil
 
     /// The event type and payload, or nil when neither an answer nor a failure
     /// is described.

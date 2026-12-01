@@ -45,6 +45,12 @@ class DeviceVectorTest {
 
     @Test fun routesMatchTheReference() = VectorRunner.routes(vectorFile("routes.json"))
 
+    @Test fun flowsMatchTheReference() = VectorRunner.flows(vectorFile("flows.json"))
+
+    @Test fun tracesMatchTheReference() = VectorRunner.traces(vectorFile("traces.json"))
+
+    @Test fun remoteConfigurationMatchesTheReference() = VectorRunner.remoteConfiguration(vectorFile("remote-config.json"))
+
     /** The values of this very system must pass the formats the server applies. */
     @Test fun theDeviceContextOfThisSystemIsKept() {
         for ((field, value) in DeviceContext.current()) assertTrue("$field: $value", Formats.isDeviceValue(value, field))

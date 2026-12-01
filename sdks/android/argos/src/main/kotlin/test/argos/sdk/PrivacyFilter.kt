@@ -2,8 +2,8 @@ package test.argos.sdk
 
 // Port of `protocol/contracts/v1/privacy.mjs`, checked against the shared
 // vectors. Only the paths described here may reach storage. The error, crash,
-// log, session, lifecycle, navigation, network and performance families are
-// implemented; every other family is refused.
+// log, session, lifecycle, navigation, network, performance, trace, flow and
+// custom families are implemented; every other family is refused.
 
 /**
  * The labels allowed through the filter, listed by field path as in the protocol
@@ -86,6 +86,18 @@ internal object PrivacyFilter {
                 "failure_category" to Rule.Label, "request_bytes" to Rule.Checked, "response_bytes" to Rule.Checked,
             ),
         ),
+        "trace" to Rule.Fields(
+            listOf(
+                "name" to Rule.Label, "duration_ms" to Rule.Checked, "status" to Rule.Checked, "parent_span_id" to Rule.Checked,
+            ),
+        ),
+        "flow" to Rule.Fields(
+            listOf(
+                "instance_id" to Rule.Checked, "definition" to Rule.Label, "version" to Rule.Label, "step" to Rule.Label,
+                "abandon_kind" to Rule.Checked,
+            ),
+        ),
+        "custom" to Rule.Fields(listOf("name" to Rule.Label)),
         "performance" to Rule.Fields(
             listOf(
                 "metric" to Rule.Label, "value" to Rule.Checked, "unit" to Rule.Label, "method" to Rule.Label,

@@ -56,7 +56,7 @@ any state --shutdown--> stopped
 - Withdrawing consent stops collection, clears in-memory context and purges the local queue, including what an earlier run left.
 - While a purge has not succeeded, the SDK writes and sends nothing.
 - An event whose capture overlaps a withdrawal is discarded, even if consent is granted again before the capture ends.
-- Remote configuration can switch collection off. It can never switch it on, widen the privacy catalog or change the destination.
+- [Remote configuration](#remote-configuration) can switch collection off. It can never switch it on, widen the privacy catalog or change the destination.
 
 ## Configuration
 
@@ -71,10 +71,12 @@ any state --shutdown--> stopped
 | session timeout | Thirty minutes in the background; from one second to a year |
 | system diagnostics, hang detection | Default to false |
 | hang threshold | Five seconds; from a quarter of a second to ten minutes |
-| network capture, performance measures | Default to false |
+| network capture, performance measures, traces, flows | Default to false |
+| trace sample rate | 1; from 0 to 1 |
+| remote configuration | Defaults to false |
 | network events a minute | 600; from 1 to 6,000 |
 
-The application fields, the SDK name and version, the default log category `app`, the session end reasons and, with lifecycle tracking, the breadcrumbs `app.foreground` and `app.background` are build constants: the SDK lists them in its catalog itself. With system diagnostics or hang detection, so are the [crash categories, sources and thread names](#crashes-and-hangs) it writes, and it allows build identifiers. With network capture, so are the failure categories, and with performance measures the metric names, units and methods it writes. The server filters again with its own catalog, so a value must be listed on both sides. An invalid configuration is reported when the client is created.
+The application fields, the SDK name and version, the default log category `app`, the session end reasons and, with lifecycle tracking, the breadcrumbs `app.foreground` and `app.background` are build constants: the SDK lists them in its catalog itself. With system diagnostics or hang detection, so are the [crash categories, sources and thread names](#crashes-and-hangs) it writes, and it allows build identifiers. With network capture, so are the failure categories, and with performance measures the metric names, units and methods it writes. The names of spans, flows, flow versions, steps and custom events are the integration's to list. The server filters again with its own catalog, so a value must be listed on both sides. An invalid configuration is reported when the client is created.
 
 ## Events
 
@@ -155,6 +157,30 @@ Measured only when asked, while the application is in the foreground and collect
 - `method` says how a value was obtained. Values of different methods are not comparable, and a measure a system cannot make is absent rather than zero.
 - `coverage` is 1: the period given is the one observed.
 
+## Traces
+
+- `startTrace` and `startSpan` give a span with a random W3C trace identifier of 32 hexadecimal digits and a span identifier of 16; ending it records a `trace.span` with its name, a duration from a monotonic clock, its status (`unset`, `ok` or `error`), its parent and the identifiers. A span ends once.
+- Context is explicit: the application passes the parent span, and adds the span's `traceparent` header value (`00-<trace>-<span>-<flags>`, flags `01` for a kept trace) to its requests. A request given a span carries that span's identifiers.
+- A trace is kept or dropped once, at its root: the last twelve hexadecimal digits of its identifier, as a number, must be below the rate times 2^48 ([`traces.mjs`](traces.mjs), shared vectors). Children and `traceparent` follow the root, so a trace is whole or absent. A dropped trace is counted as lost under `sampled_out`; no other event is sampled.
+- A span begun without collection, or under a consent withdrawn since, is not recorded and tells downstream that the trace is dropped.
+- Span names are listed under `payload.name`.
+
+## Flows
+
+- `startFlow(definition, version)` gives an instance with a random UUID; steps, completion and abandonment are reported as `flow.start`, `flow.step`, `flow.complete` and `flow.abandon`, with the session current when the flow began. Definition, version and steps are listed under `payload.definition`, `payload.version` and `payload.step`. A step may be repeated, to go back. At most 20 flows are open; beyond that a start is refused and counted as lost under `flow_limit`.
+- Open flows are kept with the queue, in the same transaction as their events. A flow the application does not close is reported with `abandon_kind` `inferred`: just before the end of its session, with that session's identifier and the time of its end, or, for a flow with no session, when collection next begins or the client shuts down, at its last activity.
+- The rules are one pure state machine, [`flows.mjs`](flows.mjs), ported to Swift and Kotlin and checked by shared vectors.
+- `captureEvent(name)` records a `custom.event` of a listed name.
+
+## Remote configuration
+
+Read only when the integration asks, with consent, from a destination.
+
+- `GET /api/ingest/v1/config` with the collection key answers a document of at most 16 KiB. The first delivery asks for it, and then at most every six hours; a failed read is tried again after fifteen minutes, and a refresh can be asked for. A 404, as from a server with no document for the project, changes nothing.
+- A document names `schema_version` (a `1.x` version), a `version` number and optionally `modules` (a name set to `false`), `trace_sample_rate` and `network_events_per_minute`. [`remote-config.mjs`](remote-config.mjs) reads it: an ambiguous, oversized, malformed or older document is ignored whole, a field of the wrong type is ignored alone, and unknown fields, including any that names a destination, a consent or a catalog, are ignored.
+- The modules it can switch off are `network`, `performance`, `traces`, `flows`, `hangs` and `diagnostics`. It switches nothing on, and a limit is the lower of the application's and the document's.
+- The last valid document is kept with the queue and applied before collection begins, so that what it switched off never starts. A newer document replaces it, and one without restrictions lifts them. Withdrawing consent forgets it.
+
 ## Local queue and delivery
 
 | Limit | Default |
@@ -165,7 +191,7 @@ Measured only when asked, while the application is in the foreground and collect
 | Request timeout, flush interval | 15 s, 30 s |
 | Acknowledgment body read | 64 KiB |
 
-When the queue is full, network and performance events are dropped first, then every other event but crashes and errors, and those last; the oldest go first within each of the three. A new event never displaces a more important one, and nothing is dropped when that would not make enough room. Every loss is counted by reason (`queue_full`, `oversize`, `retention_expired`, `rate_limited`, and the codes of [ACK.md](ACK.md)). Retries, splitting, key suspension and removal follow [ACK.md](ACK.md). A persistent queue belongs to one destination, so that its events never reach another one. After a network failure, a 429 or a 5xx answer, an SDK should end the flush; after 429 or 503 it should send nothing before the scheduled retry. Redirects are never followed with the collection key. Certificates are validated; a private certificate authority is accepted only when the integration supplies it explicitly. The SDK excludes its own requests from network capture.
+When the queue is full, network, performance and trace events are dropped first, then every other event but crashes and errors, and those last; the oldest go first within each of the three. A new event never displaces a more important one, and nothing is dropped when that would not make enough room. Every loss is counted by reason (`queue_full`, `oversize`, `retention_expired`, `rate_limited`, `sampled_out`, `flow_limit`, and the codes of [ACK.md](ACK.md)). Retries, splitting, key suspension and removal follow [ACK.md](ACK.md). A persistent queue belongs to one destination, so that its events never reach another one. After a network failure, a 429 or a 5xx answer, an SDK should end the flush; after 429 or 503 it should send nothing before the scheduled retry. Redirects are never followed with the collection key. Certificates are validated; a private certificate authority is accepted only when the integration supplies it explicitly. The SDK excludes its own requests from network capture.
 
 ## Status
 
@@ -181,6 +207,9 @@ Language-neutral vectors live in [`protocol/fixtures/v1/sdk`](../../fixtures/v1/
 | `delivery.json` | `snapshot`, `response`, `attempt`, `now`, `random` | The decisions and batches of `expected`, or the named `error` |
 | `sessions.json` | `automatic`, `timeoutMs`, `steps` of one `input` each | The `events` and `state` of every step, from an empty state |
 | `routes.json` | `templates`, `path` | The `route`, whatever the order of the templates |
+| `flows.json` | `steps` of one `input` each | The `events`, `state` and refusal of every step, from an empty state |
+| `traces.json` | `traceId` and `rate`, or `traceId`, `spanId` and `sampled` | Whether the trace is kept, or the `traceparent` text |
+| `remote-config.json` | `local` settings, `keptVersion`, `text` | Whether the document is kept, its version and the effective settings |
 
 - Object key order and whitespace are not compared. Strings are compared code point by code point, without Unicode normalization.
 - `response` is null for a network failure or timeout. Its `body` is UTF-8 text, followed by `pad` spaces when that field is present.

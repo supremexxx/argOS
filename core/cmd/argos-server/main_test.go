@@ -69,7 +69,7 @@ func TestServerReceivesAndProcesses(t *testing.T) {
 	if _, err := os.Stat(path); err == nil {
 		t.Fatal("check created the database")
 	}
-	for _, invalid := range [][]string{{"-metrics-listen", "0.0.0.0:0"}, {"-trusted-proxies", "0.0.0.0/0"}, {"-privacy-catalog", cert}, {"-ingest-origins", "*"}, {"-management-origin", "http://x"}, {"-tls-key", cert}} {
+	for _, invalid := range [][]string{{"-metrics-listen", "0.0.0.0:0"}, {"-trusted-proxies", "0.0.0.0/0"}, {"-privacy-catalog", cert}, {"-sdk-config", cert}, {"-sdk-config", filepath.Join(dir, "missing.json")}, {"-ingest-origins", "*"}, {"-management-origin", "http://x"}, {"-tls-key", cert}} {
 		if err := run(ctx, append(append(args, "-check"), invalid...), environment, io.Discard, io.Discard); err == nil {
 			t.Fatal("accepted", invalid)
 		}

@@ -18,6 +18,7 @@ import (
 
 const (
 	ingestPath        = "/api/ingest/v1/envelopes"
+	configPath        = "/api/ingest/v1/config"
 	ingestConcurrency = 16
 )
 
@@ -55,7 +56,10 @@ type IngestHandler struct {
 	Rejected *Limiter
 	// Observe, when set, receives the status of each acknowledged event.
 	Observe func(status string)
-	slots   chan struct{}
+	// Remote is the body served to each project at the configuration route. A
+	// project without one gets a 404.
+	Remote map[platform.Project][]byte
+	slots  chan struct{}
 }
 
 func NewIngestHandler(h IngestHandler) (*IngestHandler, error) {
@@ -87,12 +91,72 @@ func single(r *http.Request, name string) string {
 	return ""
 }
 
+// serveConfig answers a collection key with the configuration of its project.
+// It is read with the same key, limits and refusals as an envelope is sent.
+func (h *IngestHandler) serveConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		ingestError(w, http.StatusMethodNotAllowed)
+		return
+	}
+	secret, bearer := strings.CutPrefix(single(r, "Authorization"), "Bearer ")
+	if !bearer {
+		ingestError(w, http.StatusUnauthorized)
+		return
+	}
+	address := clientAddress(r)
+	if h.Rejected != nil {
+		if wait := h.Rejected.Blocked(address); wait > 0 {
+			slowDown(w, wait)
+			return
+		}
+	}
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		ingestError(w, http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	collector, err := h.Keys(ctx, secret)
+	if errors.Is(err, platform.Unauthorized) {
+		if h.Rejected != nil {
+			h.Rejected.Allow(address)
+		}
+		ingestError(w, http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		ingestError(w, http.StatusServiceUnavailable)
+		return
+	}
+	if h.PerKey != nil {
+		if ok, wait := h.PerKey.Allow(collector.KeyID); !ok {
+			slowDown(w, wait)
+			return
+		}
+	}
+	body, found := h.Remote[collector.Project]
+	if !found {
+		ingestError(w, http.StatusNotFound)
+		return
+	}
+	_, _ = w.Write(body)
+}
+
 func (h *IngestHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.TLS == nil {
 		ingestError(w, http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == configPath && r.URL.RawQuery == "" {
+		h.serveConfig(w, r)
 		return
 	}
 	if r.URL.Path != ingestPath || r.URL.RawQuery != "" {

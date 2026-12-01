@@ -80,7 +80,8 @@ class MainActivity : Activity() {
                 return
             }
             summary.text = step.toString()
-            if (step == FRAMES / 2) list.post { lab.block(FREEZE) }
+            // Held while the frame this change asks for is due.
+            if (step == FRAMES / 2) lab.block(FREEZE)
             list.postDelayed({ animate(step + 1) }, 50)
         }
         list.post { if (scenario == "performance") animate(0) else finish() }

@@ -34,7 +34,11 @@ final class Lab: Sendable {
                 "payload.screen": ["Checkout"],
                 "breadcrumbs[].name": ["Checkout", "checkout.open"],
                 "attributes.phase": ["checkout"],
-                "payload.route": ["/items/{item}"]
+                "payload.route": ["/items/{item}"],
+                "payload.name": ["checkout", "payment", "tapped"],
+                "payload.definition": ["onboarding"],
+                "payload.version": ["1"],
+                "payload.step": ["profile", "avatar"]
             ],
             consent: environment["ARGOS_CONSENT"] != "false",
             destination: destination,
@@ -48,7 +52,11 @@ final class Lab: Sendable {
             detectHangs: environment["ARGOS_HANGS"] == "true",
             hangThreshold: (environment["ARGOS_HANG_THRESHOLD"].flatMap(Double.init) ?? 5000) / 1000,
             captureNetwork: environment["ARGOS_NETWORK"] == "true",
-            capturePerformance: environment["ARGOS_PERFORMANCE"] == "true")
+            capturePerformance: environment["ARGOS_PERFORMANCE"] == "true",
+            captureTraces: environment["ARGOS_TRACES"] == "true",
+            traceSampleRate: environment["ARGOS_TRACE_RATE"].flatMap(Double.init) ?? 1,
+            captureFlows: environment["ARGOS_FLOWS"] == "true",
+            remoteConfiguration: environment["ARGOS_REMOTE"] == "true")
         do {
             let client = try ArgosClient(configuration: configuration)
             client.start()
@@ -81,6 +89,17 @@ final class Lab: Sendable {
         }
     }
 
+    /// Asks for an address within a span, and records the request with it.
+    func request(_ address: String, in span: ArgosSpan) async {
+        guard let client, let url = URL(string: address) else { return }
+        let timed = client.startRequest(url: url, span: span)
+        if let (_, response) = try? await URLSession.shared.data(from: url), let status = (response as? HTTPURLResponse)?.statusCode {
+            timed.succeed(status: status)
+        } else {
+            timed.fail(.connection)
+        }
+    }
+
     func log() {
         client?.captureLog(.warning, Self.privateText, category: "checkout")
     }
@@ -108,7 +127,8 @@ final class Lab: Sendable {
         let status = client.status()
         let fields: [String: Any] = [
             "state": status.state.rawValue, "consent": status.consent, "pending": status.pending,
-            "losses": status.losses, "storageFailures": status.storageFailures, "suspended": status.suspended
+            "losses": status.losses, "storageFailures": status.storageFailures, "suspended": status.suspended,
+            "configurationVersion": status.configurationVersion
         ]
         let data = (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
         return String(decoding: data, as: UTF8.self)
@@ -117,9 +137,11 @@ final class Lab: Sendable {
 
 /// Runs one scenario named by the launch environment, prints the result on a
 /// line of its own and ends the process, except for `hold`, `session`,
-/// `performance`, `crash` and `trap`.
+/// `performance`, `flow`, `crash` and `trap`.
 enum Scenario {
     static func run(_ name: String, in lab: Lab, environment: [String: String]) async {
+        // What the server says comes before what the scenario does.
+        if environment["ARGOS_REMOTE"] == "true" { await lab.client?.refreshConfiguration() }
         let count = environment["ARGOS_COUNT"].flatMap(Int.init) ?? 1
         let seconds = environment["ARGOS_WAIT"].flatMap(Double.init) ?? 20
         switch name {
@@ -147,6 +169,32 @@ enum Scenario {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             await lab.block(milliseconds: 900)
             try? await Task.sleep(nanoseconds: 2_000_000_000)
+        // A trace of two spans and a request made within it.
+        case "trace":
+            if let client = lab.client {
+                let root = client.startTrace("checkout")
+                let child = client.startSpan("payment", parent: root)
+                await lab.request((environment["ARGOS_TARGET"] ?? "") + "/items/42", in: child)
+                child.end(status: .ok)
+                root.end(status: .ok)
+                await client.flush()
+            }
+        // Three flows: one completed, one abandoned, one left open, and a named event.
+        case "flow":
+            if let client = lab.client {
+                if let flow = client.startFlow("onboarding", version: "1") {
+                    flow.step("profile")
+                    flow.step("avatar")
+                    flow.complete()
+                }
+                if let flow = client.startFlow("onboarding", version: "1") {
+                    flow.step("profile")
+                    flow.abandon()
+                }
+                client.startFlow("onboarding", version: "1")?.step("profile")
+                client.captureEvent("tapped")
+                await client.flush()
+            }
         case "context":
             lab.client?.setAttribute(.phase, "checkout")
             lab.client?.captureScreen("Checkout")
@@ -170,6 +218,6 @@ enum Scenario {
         }
         print("ARGOS_RESULT " + lab.summary())
         fflush(stdout)
-        if name != "hold" && name != "session" && name != "performance" { exit(0) }
+        if !["hold", "session", "performance", "flow"].contains(name) { exit(0) }
     }
 }

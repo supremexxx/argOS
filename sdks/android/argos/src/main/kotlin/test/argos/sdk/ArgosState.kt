@@ -15,4 +15,6 @@ public data class ArgosStatus(
     val storageFailures: Int,
     /** The server refused the collection key; sending resumes with a new client. */
     val suspended: Boolean,
+    /** The version of the server's configuration in force, or 0 for none. */
+    val configurationVersion: Int = 0,
 )

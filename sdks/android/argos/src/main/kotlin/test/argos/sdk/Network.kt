@@ -39,6 +39,8 @@ public class ArgosRequest internal constructor(
     private val route: String?,
     /** The consent under which the request began. */
     private val epoch: Int,
+    /** The trace the request belongs to. */
+    private val span: ArgosSpan? = null,
 ) {
     private val started = System.nanoTime()
     private val ended = AtomicBoolean()
@@ -61,7 +63,10 @@ public class ArgosRequest internal constructor(
     private fun end(status: Int?, failure: ArgosNetworkFailure?, requestBytes: Long?, responseBytes: Long?): UUID? {
         if (!ended.compareAndSet(false, true) || route == null) return null
         val milliseconds = (System.nanoTime() - started) / 1_000_000.0
-        return client.record(NetworkCall(method, route, milliseconds, status, failure, requestBytes, responseBytes), epoch)
+        return client.record(
+            NetworkCall(method, route, milliseconds, status, failure, requestBytes, responseBytes, span?.ids()?.takeIf { span.isSampled }),
+            epoch,
+        )
     }
 }
 
@@ -74,6 +79,8 @@ internal class NetworkCall(
     private val failure: ArgosNetworkFailure?,
     private val requestBytes: Long?,
     private val responseBytes: Long?,
+    /** The trace and span the request belongs to. */
+    val ids: Pair<String, String>? = null,
 ) {
     /** Whether an answer or a failure is described. */
     val isComplete: Boolean
