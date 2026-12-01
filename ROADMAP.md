@@ -19,6 +19,10 @@ Goal: complete production-quality 1.0.0. Technical foundations are in progress. 
 
 Security, testing and documentation are transversal. No dates or performance guarantees are established.
 
+## Lots 01 to 03
+
+Their 37 tasks are tracked in [docs/LOTS-01-03.md](docs/LOTS-01-03.md), which supersedes the older progress paragraphs below where they differ. Decisions are recorded in [docs/adr](docs/adr/README.md).
+
 ## LOT-08 progress
 
 A first [dashboard](dashboard/README.md) covers sign-in, the incident list and detail and triage, served by the management server under a restrictive content policy. Project selection, other screens, design system, accessibility audit and embedding in the binary remain open.

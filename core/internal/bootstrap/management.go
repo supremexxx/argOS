@@ -30,16 +30,18 @@ func ManagementHandlerWithSessions(db *sql.DB, engine string, key []byte, origin
 	return ManagementHandlerWithCursorKey(db, engine, key, origin, nil)
 }
 
+func validOriginSetting(origin string) bool {
+	u, err := url.Parse(origin)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+
 // ManagementHandlerWithCursorKey permits stable cursors across restarts and replicas.
 func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origin string, cursorKey []byte) (http.Handler, error) {
 	if len(cursorKey) != 0 && len(cursorKey) != 32 {
 		return nil, platform.Validation
 	}
-	if origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return nil, platform.Validation
-		}
+	if origin != "" && !validOriginSetting(origin) {
+		return nil, platform.Validation
 	}
 	access, err := sqlstore.NewManagementAccess(db)
 	if err != nil {

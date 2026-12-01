@@ -66,3 +66,35 @@ func TestRateLimit(t *testing.T) {
 		t.Fatal("unbounded memory", len(requests.buckets))
 	}
 }
+
+func TestTrustedProxies(t *testing.T) {
+	for _, list := range []string{"0.0.0.0/0", "::/0", "nonsense", "10.0.0.0/33"} {
+		if _, err := ParseProxies(list); err == nil {
+			t.Error(list)
+		}
+	}
+	proxies, err := ParseProxies("10.0.0.0/8, 192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen string
+	handler := proxies.Resolve(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen = clientAddress(r) }))
+	for _, tc := range []struct{ peer, forwarded, want string }{
+		{"203.0.113.9:1000", "198.51.100.1", "203.0.113.9"},
+		{"10.1.2.3:1000", "198.51.100.1", "198.51.100.1"},
+		{"10.1.2.3:1000", "192.168.0.9, 198.51.100.1, 192.0.2.1", "198.51.100.1"},
+		{"10.1.2.3:1000", "198.51.100.1, garbage", "10.1.2.3"},
+		{"10.1.2.3:1000", "", "10.1.2.3"},
+		{"192.0.2.1:1000", "2001:db8:1:2:3:4:5:6", "2001:db8:1:2::"},
+	} {
+		r := httptest.NewRequest("GET", "https://x/api/", nil)
+		r.RemoteAddr = tc.peer
+		if tc.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", tc.forwarded)
+		}
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+		if seen != tc.want {
+			t.Error(tc, seen)
+		}
+	}
+}

@@ -13,7 +13,6 @@ The baseline review (FND-001) classified ADR-001 to ADR-063 as retained, conditi
 
 Known departures from the baseline, to be closed or confirmed:
 
-- Native ingestion runs in Node (ADR-002 asks for Go in the Core).
 - Domain packages and storage adapters are laid out differently from the proposed tree (ADR-064).
 
 Accepted does not mean validated: ADR-063 requires experimental evidence before a decision is declared proven.

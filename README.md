@@ -12,15 +12,16 @@ What runs from source today, on SQLite and PostgreSQL:
 
 | Component | Current scope |
 |---|---|
-| Ingestion server (Node) | Authenticated native JSON/GZIP envelopes over HTTPS, per-project privacy catalog, per-event acknowledgment after a durable commit |
-| `argos-token` (Go) | First initialization, projects, environments, collection keys, management tokens, passwords and MFA |
-| `argos-worker` (Go) | Logs, spans, exact grouping of errors and crashes |
-| `argos-management` (Go) | TLS API for events, incidents, triage, similar errors, job actions, browser sessions and audited single-event export |
+| `argos-server` (Go) | One process with the ingestion gateway, management API, event processing, retention and internal metrics, configured by flags, environment or file |
+| Ingestion gateway | Authenticated native JSON/GZIP envelopes over HTTPS, per-project privacy catalog, per-event acknowledgment after a durable commit |
+| `argos-token` (Go) | First initialization or single-use web bootstrap, organizations, projects, roles, keys, tokens, passwords, MFA and recovery codes, audit, export and deletion |
+| `argos-worker` (Go) | Logs, spans, exact grouping of errors and crashes, aggregates of every event type |
+| `argos-management` (Go) | TLS API for events, incidents, triage, similar errors, job actions, browser sessions with TOTP or passkeys and audited single-event export |
 | [Dashboard](dashboard/README.md) (draft) | Sign-in, incident list and detail, triage |
-| `argos-retention` (Go) | Purge of expired raw events, finished jobs and deduplication receipts |
+| `argos-retention` (Go) | Purge of expired raw events, finished jobs, deduplication receipts and aggregates |
 | [JavaScript SDK](sdks/javascript/README.md) (draft, Node and browser) | Error capture, filtering before a bounded local queue, delivery with retries |
 
-Not available yet, among others: published SDK packages, native SDKs, alerting, symbolication, metrics, sessions, flows, OTLP and deployment packages. Event families without a processor are accepted and stay queued.
+Not available yet, among others: published SDK packages, native SDKs, alerting, symbolication, metric queries, sessions, flows, OTLP and deployment packages.
 
 All labels are redacted unless a project supplies a [privacy catalog](protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration), and grouping depends on it. Commands and their limits are described in the [Core documentation](core/README.md).
 
@@ -32,7 +33,7 @@ Run `npm run test:interop` on macOS for the JavaScript, Swift and JVM wire-forma
 
 Run `npm run test:durability` for the native ACK storage contract. It uses Node SQLite and a private temporary PostgreSQL cluster. Run as a non-root user with PostgreSQL server tools accessible through `pg_config --bindir`.
 
-Run `npm run test:e2e` for the path from instance initialization through ingestion, the error worker and an authorized incident read, on SQLite and PostgreSQL. It needs the Go version in `core/go.mod` with a C compiler, OpenSSL and the same PostgreSQL server tools.
+Run `npm run test:e2e` for the path from instance initialization through ingestion, the error worker and an authorized incident read, on SQLite and PostgreSQL, and for the comparison of the Go gateway with its JavaScript reference. It needs the Go version in `core/go.mod` with a C compiler, OpenSSL and the same PostgreSQL server tools.
 
 Run `npm run test:sdk` for the JavaScript SDK; it needs OpenSSL.
 

@@ -1,5 +1,5 @@
-// Runs the shipped processes against one database: local administration, Node
-// ingestion, Go error worker and Go management API.
+// Runs the shipped processes against one database: local administration, the Go
+// server's ingestion gateway, the error worker and the management API.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
@@ -10,10 +10,10 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { createInterface } from "node:readline";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
-import { startIngestion } from "../../ingestion/server.mjs";
 import { createNodeClient } from "../../sdks/javascript/node.mjs";
 import envelope from "../../protocol/fixtures/v1/valid-error-envelope.json" with { type: "json" };
 
@@ -21,7 +21,7 @@ const core = fileURLToPath(new URL("../../core/", import.meta.url));
 let bin;
 before(async () => {
   bin = await mkdtemp("/tmp/argos-e2e-bin-");
-  execFileSync("go", ["build", "-o", bin + "/", "./cmd/argos-token", "./cmd/argos-worker", "./cmd/argos-management"], { cwd: core, stdio: "inherit", timeout: 300000 });
+  execFileSync("go", ["build", "-o", bin + "/", "./cmd/argos-token", "./cmd/argos-worker", "./cmd/argos-management", "./cmd/argos-server"], { cwd: core, stdio: "inherit", timeout: 300000 });
 });
 after(async () => { if (bin) await rm(bin, { recursive: true, force: true }); });
 
@@ -85,7 +85,7 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   let ingestion, pgCtl, client, db;
   t.after(async () => {
     for (const child of running) await child.stop();
-    if (ingestion) await new Promise(resolve => ingestion.close(resolve));
+    if (ingestion) await ingestion.stop();
     if (client) await client.end();
     if (db) db.close();
     if (pgCtl) pgCtl("stop", "-m", "fast");
@@ -126,14 +126,19 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   const crashEvent = ([, name], address) => ({ event_type: "crash.fatal", payload: { category: "fatal", source: "test_lab", confidence: "high", threads: [{ id: "main", frames: [{ function: name, address }] }] } });
 
   async function restartIngestion(privacyCatalogPath) {
-    if (ingestion) await new Promise(resolve => ingestion.close(resolve));
-    ingestion = await startIngestion({ engine, sqlitePath, connectionString, certPath: cert, keyPath: tlsKey, privacyCatalogPath, port: 0 });
+    if (ingestion) await ingestion.stop();
+    // Only the gateway runs here; processing stays with the separate worker.
+    const child = spawn(join(bin, "argos-server"), [...database, "-tls-cert", cert, "-tls-key", tlsKey, "-management-listen", "", "-ingest-listen", "127.0.0.1:0", "-workers", "0", "-retention-interval", "0",
+      ...(privacyCatalogPath ? ["-privacy-catalog", privacyCatalogPath] : [])], { env, stdio: ["ignore", "pipe", "inherit"] });
+    const [line] = await once(createInterface({ input: child.stdout }), "line");
+    const port = Number(JSON.parse(line).ingestion.split(":").at(-1));
+    ingestion = { port, async stop() { ingestion = undefined; if (child.exitCode === null) { child.kill("SIGTERM"); await once(child, "exit"); } } };
   }
 
   async function ingest(privacyCatalogPath, bodies) {
     await restartIngestion(privacyCatalogPath);
     const events = bodies.map(body => ({ ...envelope.events[0], ...body, event_id: randomUUID() }));
-    const reply = await https(ingestion.address().port, "POST", "/api/ingest/v1/envelopes", collectionKey, { ...envelope, events });
+    const reply = await https(ingestion.port, "POST", "/api/ingest/v1/envelopes", collectionKey, { ...envelope, events });
     assert.equal(reply.status, 200);
     assert.deepEqual(reply.body.results.map(result => result.status), events.map(() => "accepted"));
     return events.map(event => event.event_id);
@@ -182,7 +187,7 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   await writeFile(catalog, JSON.stringify({ [project]: { "payload.type": ["SdkError"], "payload.frames[].function": ["reportFromSdk"] } }));
   await restartIngestion(catalog);
   const sdk = createNodeClient({
-    endpoint: `https://127.0.0.1:${ingestion.address().port}`, key: collectionKey, ca: await readFile(cert), queuePath: join(dir, "sdk-queue.json"), consent: true, flushIntervalMs: 0,
+    endpoint: `https://127.0.0.1:${ingestion.port}`, key: collectionKey, ca: await readFile(cert), queuePath: join(dir, "sdk-queue.json"), consent: true, flushIntervalMs: 0,
     application: { id: "example.test", release: "1.0", build: "1", platform: "node", environment: "test" },
     catalog: { "payload.type": ["SdkError"], "payload.frames[].function": ["reportFromSdk"] }
   });
@@ -202,7 +207,7 @@ for (const engine of ["sqlite3", "postgres"]) test(`${engine} pipeline from inge
   running.push(management);
   const path = `/api/v1/projects/${project}/issues/${incident}`;
   await management.until(() => https(port, "GET", path, token).then(() => true, () => false));
-  for (const target of [port, ingestion.address().port]) assert.equal((await https(target, "GET", "/health/ready", "none")).status, 200);
+  for (const target of [port, ingestion.port]) assert.equal((await https(target, "GET", "/health/ready", "none")).status, 200);
   assert.equal((await https(port, "GET", path, collectionKey)).status, 401);
   assert.equal((await https(port, "GET", path, token)).status, 404);
   assert.equal((await https(port, "POST", "/api/v1/mfa/verify", token, { code: totp(factor, Math.floor(Date.now() / 30000)) })).status, 204);
