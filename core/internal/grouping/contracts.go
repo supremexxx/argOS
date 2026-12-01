@@ -46,3 +46,22 @@ type Issue struct {
 	Status    string `json:"status"`
 	UpdatedAt int64  `json:"updated_at"`
 }
+
+// IssueSummary is one row of an incident list. An incident whose events have
+// expired has no latest event.
+type IssueSummary struct {
+	ID          string `json:"issue_id"`
+	Status      string `json:"status"`
+	UpdatedAt   int64  `json:"updated_at"`
+	Occurrences int64  `json:"occurrences"`
+	LatestEvent string `json:"latest_event_id,omitempty"`
+}
+type IssueQuery struct {
+	Project        platform.Project
+	Status, Cursor string
+	Limit          int
+}
+type IssuePage struct {
+	Issues []IssueSummary `json:"issues"`
+	Next   string         `json:"next_cursor,omitempty"`
+}
