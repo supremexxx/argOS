@@ -17,7 +17,7 @@ What runs from source today, on SQLite and PostgreSQL:
 | `argos-worker` (Go) | Logs, spans, exact grouping of errors and crashes |
 | `argos-management` (Go) | TLS API for events, incidents, triage, similar errors, job actions, browser sessions and audited single-event export |
 | `argos-retention` (Go) | Purge of expired raw events, finished jobs and deduplication receipts |
-| [JavaScript SDK](sdks/javascript/README.md) (draft, Node and browser) | Error capture, filtering before a bounded local queue, delivery with retries; same origin only in browsers |
+| [JavaScript SDK](sdks/javascript/README.md) (draft, Node and browser) | Error capture, filtering before a bounded local queue, delivery with retries |
 
 Not available yet, among others: published SDK packages, native SDKs, dashboard, alerting, symbolication, metrics, sessions, flows, OTLP and deployment packages. Event families without a processor are accepted and stay queued.
 

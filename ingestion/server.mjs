@@ -14,6 +14,21 @@ function respond(response,status,body) {
   response.writeHead(status,{ "content-type":"application/json", "cache-control":"no-store", "x-content-type-options":"nosniff" });
   response.end(JSON.stringify(body ?? {error:status===401 ? "unauthorized" : "request_failed"}));
 }
+// Exact web origins allowed to call ingestion from a browser. No wildcard; plain
+// HTTP is accepted for a loopback page only.
+export function parseOrigins(value = []) {
+  const list=typeof value === "string" ? value.split(",").map(item=>item.trim()).filter(Boolean) : value;
+  const fail=reason=>{ throw new Error(`invalid ingestion origins: ${reason}`); };
+  if (!Array.isArray(list) || list.length>100) fail("expected at most 100 origins");
+  return new Set(list.map(origin => {
+    let url;
+    try { url=new URL(origin); } catch { return fail(`not an origin ${JSON.stringify(origin)}`); }
+    const loopback=["localhost","127.0.0.1","[::1]"].includes(url.hostname);
+    if (url.origin !== origin || (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))) fail(`expected an exact https origin, got ${JSON.stringify(origin)}`);
+    return origin;
+  }));
+}
+
 // Unauthenticated callers share one storage check per second.
 function readinessProbe(storage) {
   let checked=0, pending;
@@ -29,7 +44,7 @@ function readinessProbe(storage) {
     return pending;
   };
 }
-export function createIngestionHandler(storage, policies = new Map()) {
+export function createIngestionHandler(storage, policies = new Map(), origins = new Set()) {
   if (!storage || typeof storage.resolve !== "function" || typeof storage.commit !== "function") throw new TypeError("invalid storage");
   let active=0;
   const isReady=readinessProbe(storage);
@@ -42,6 +57,19 @@ export function createIngestionHandler(storage, policies = new Map()) {
       return respond(res,ok ? 200 : 503,{status:ok ? "ok" : "unavailable"});
     }
     if (req.url !== "/api/ingest/v1/envelopes") return respond(res,404);
+    if (origins.size) {
+      // Cookies are never allowed: the collection key stays the only credential.
+      res.setHeader("vary","Origin");
+      const origin=onlyHeader(req,"origin");
+      if (typeof origin==="string" && origins.has(origin)) {
+        res.setHeader("access-control-allow-origin",origin);
+        res.setHeader("access-control-expose-headers","retry-after");
+        if (req.method==="OPTIONS" && req.headers["access-control-request-method"]==="POST") {
+          res.writeHead(204,{ "access-control-allow-methods":"POST", "access-control-allow-headers":"authorization, content-type, content-encoding", "access-control-max-age":"600" });
+          return res.end();
+        }
+      }
+    }
     if (req.method !== "POST") { res.setHeader("allow","POST"); return respond(res,405); }
     const authorization=onlyHeader(req,"authorization");
     if (typeof authorization!=="string" || !authorization.startsWith("Bearer ")) return respond(res,401);
@@ -63,12 +91,13 @@ export function createIngestionHandler(storage, policies = new Map()) {
   };
 }
 
-export async function startIngestion({engine,sqlitePath,connectionString,certPath,keyPath,privacyCatalogPath,host="127.0.0.1",port=8444}) {
+export async function startIngestion({engine,sqlitePath,connectionString,certPath,keyPath,privacyCatalogPath,allowedOrigins,host="127.0.0.1",port=8444}) {
   if (!certPath || !keyPath) throw new Error("TLS certificate and key are required");
   const tls={cert:readFileSync(certPath),key:readFileSync(keyPath),minVersion:"TLSv1.2"};
   const policies=privacyCatalogPath === undefined ? new Map() : loadPrivacyPolicies(privacyCatalogPath);
+  const origins=parseOrigins(allowedOrigins);
   const storage=await openStorage({engine,sqlitePath,connectionString});
-  const server=createServer(tls,createIngestionHandler(storage,policies));
+  const server=createServer(tls,createIngestionHandler(storage,policies,origins));
   server.requestTimeout=15000; server.headersTimeout=10000; server.keepAliveTimeout=5000; server.maxConnections=128;
   try { await new Promise((resolve,reject)=>{ server.once("error",reject); server.listen(port,host,resolve); }); }
   catch(error) { await storage.close(); throw error; }
@@ -79,10 +108,10 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const port=Number(process.env.ARGOS_INGEST_PORT ?? 8444);
   if (!Number.isInteger(port) || port<1 || port>65535) throw new Error("invalid port");
   try {
-    const server=await startIngestion({ engine:process.env.ARGOS_ENGINE, sqlitePath:process.env.ARGOS_SQLITE_PATH, connectionString:process.env.ARGOS_DATABASE_URL, certPath:process.env.ARGOS_TLS_CERT, keyPath:process.env.ARGOS_TLS_KEY, privacyCatalogPath:process.env.ARGOS_PRIVACY_CATALOG, host:process.env.ARGOS_INGEST_HOST ?? "127.0.0.1", port });
+    const server=await startIngestion({ engine:process.env.ARGOS_ENGINE, sqlitePath:process.env.ARGOS_SQLITE_PATH, connectionString:process.env.ARGOS_DATABASE_URL, certPath:process.env.ARGOS_TLS_CERT, keyPath:process.env.ARGOS_TLS_KEY, privacyCatalogPath:process.env.ARGOS_PRIVACY_CATALOG, allowedOrigins:process.env.ARGOS_INGEST_ORIGINS, host:process.env.ARGOS_INGEST_HOST ?? "127.0.0.1", port });
     for (const signal of ["SIGINT","SIGTERM"]) process.once(signal,()=>server.close());
   } catch (error) {
-    console.error(error.message?.startsWith("invalid privacy catalog:") ? error.message : "ingestion startup failed");
+    console.error(/^invalid (privacy catalog|ingestion origins):/.test(error.message) ? error.message : "ingestion startup failed");
     process.exitCode=1;
   }
 }

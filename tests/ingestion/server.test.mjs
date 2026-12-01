@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
 import { Client } from "pg";
 import test from "node:test";
-import { startIngestion, createIngestionHandler } from "../../ingestion/server.mjs";
+import { startIngestion, createIngestionHandler, parseOrigins } from "../../ingestion/server.mjs";
 import { openStorage } from "../../ingestion/storage.mjs";
 import { filterForPersistence } from "../../protocol/contracts/v1/privacy.mjs";
 import envelope from "../../protocol/fixtures/v1/valid-error-envelope.json" with { type: "json" };
@@ -148,6 +148,39 @@ test("ingestion rejects an invalid privacy catalog before opening storage", asyn
     JSON.stringify({[project]:{"payload.type":Array(101).fill("x")}})]) {
     await writeFile(file,text); await assert.rejects(start,rejected,text);
   }
+});
+
+test("ingestion allows only listed web origins", async () => {
+  for (const invalid of ["*", "https://app.example.test/", "https://app.example.test/path", "http://app.example.test", "null", "app.example.test", "https://*.example.test:443"]) {
+    assert.throws(() => parseOrigins(invalid), /^Error: invalid ingestion origins: /, invalid);
+  }
+  const origins = parseOrigins(" https://app.example.test , http://localhost:3000,");
+  assert.deepEqual([...origins], ["https://app.example.test", "http://localhost:3000"]);
+  let resolved = 0;
+  const storage = { resolve: async () => { resolved++; return null; }, commit: () => { throw Error("unexpected"); } };
+  async function call(handler, method, origin, extra = {}) {
+    const req = Readable.from([]); req.socket = { encrypted: true }; req.method = method; req.url = "/api/ingest/v1/envelopes";
+    req.headers = { ...(origin ? { origin } : {}), authorization: "Bearer argos_ingest_test", ...extra };
+    req.rawHeaders = Object.entries(req.headers).flat();
+    const res = new EventEmitter(); res.headersSent = false; res.headers = {};
+    res.setHeader = (name, value) => { res.headers[name] = value; };
+    res.writeHead = (status, headers) => { res.status = status; Object.assign(res.headers, headers); res.headersSent = true; };
+    res.end = () => {};
+    await handler(req, res);
+    return res;
+  }
+  const handler = createIngestionHandler(storage, new Map(), origins);
+  const preflight = { "access-control-request-method": "POST" };
+  const allowed = await call(handler, "OPTIONS", "https://app.example.test", preflight);
+  assert.deepEqual([allowed.status, allowed.headers["access-control-allow-origin"], allowed.headers["access-control-allow-methods"], resolved], [204, "https://app.example.test", "POST", 0]);
+  assert.equal(allowed.headers["access-control-allow-credentials"], undefined);
+  const posted = await call(handler, "POST", "http://localhost:3000");
+  assert.deepEqual([posted.status, posted.headers["access-control-allow-origin"], posted.headers.vary], [401, "http://localhost:3000", "Origin"]);
+  for (const refused of [await call(handler, "OPTIONS", "https://evil.example.test", preflight), await call(createIngestionHandler(storage), "OPTIONS", "https://app.example.test", preflight)]) {
+    assert.equal(refused.status, 405);
+    assert.equal(refused.headers["access-control-allow-origin"], undefined);
+  }
+  assert.equal((await call(handler, "POST", "https://evil.example.test")).headers["access-control-allow-origin"], undefined);
 });
 
 test("ingestion bounds simultaneous requests before database resolution", async () => {
