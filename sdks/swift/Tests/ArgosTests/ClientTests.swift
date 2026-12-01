@@ -3,35 +3,41 @@ import Testing
 @testable import Argos
 
 /// A queue that records every write and can be told to fail.
-private final class Disk: @unchecked Sendable {
+private final class Disk: EventQueue, @unchecked Sendable {
     private let lock = NSLock()
     private var events: [[UInt8]] = []
     private var broken = false
+    private var keeps = false
     private var purged = 0
 
     var written: [[UInt8]] { lock.withLock { events } }
     var purges: Int { lock.withLock { purged } }
     func fail(_ value: Bool) { lock.withLock { broken = value } }
+    /// Deletions fail while writes still work.
+    func refusePurges(_ value: Bool) { lock.withLock { keeps = value } }
 
     struct Failure: Error {}
 
-    struct Queue: EventQueue {
-        let disk: Disk
-        var pending: Int { disk.written.count }
-        var losses: [String: Int] { [:] }
-        func append(_ event: [UInt8]) throws -> Bool {
-            try disk.lock.withLock {
-                if disk.broken { throw Failure() }
-                disk.events.append(event)
-                return true
-            }
+    var pending: Int { written.count }
+    var losses: [String: Int] { [:] }
+    func open() {}
+    func close() {}
+    func append(_ event: PendingEvent) throws -> Bool {
+        try lock.withLock {
+            if broken { throw Failure() }
+            events.append(event.body)
+            return true
         }
-        func purge() throws {
-            try disk.lock.withLock {
-                if disk.broken { throw Failure() }
-                disk.events.removeAll()
-                disk.purged += 1
-            }
+    }
+    func due(at time: Int64, limit: Int) -> [PendingEvent] { [] }
+    func find(_ ids: [String]) -> [PendingEvent] { [] }
+    func apply(_ changes: [QueueChange]) {}
+    func expire(queuedAtOrBefore time: Int64) {}
+    func purge() throws {
+        try lock.withLock {
+            if broken || keeps { throw Failure() }
+            events.removeAll()
+            purged += 1
         }
     }
 }
@@ -39,7 +45,7 @@ private final class Disk: @unchecked Sendable {
 private let application = ArgosApplication(id: "example.test", release: "1.0", build: "1", environment: "test")
 
 private func makeClient(consent: Bool = true, catalog: [String: [String]] = [:], disk: Disk = Disk()) throws -> ArgosClient {
-    let client = try ArgosClient(configuration: ArgosConfiguration(application: application, catalog: catalog, consent: consent), queue: Disk.Queue(disk: disk))
+    let client = try ArgosClient(configuration: ArgosConfiguration(application: application, catalog: catalog, consent: consent), queue: disk)
     client.start()
     return client
 }
@@ -68,7 +74,7 @@ private func makeClient(consent: Bool = true, catalog: [String: [String]] = [:],
 
     @Test func consentIsOffByDefaultAndNothingIsRead() throws {
         let disk = Disk()
-        let client = try ArgosClient(configuration: ArgosConfiguration(application: application), queue: Disk.Queue(disk: disk))
+        let client = try ArgosClient(configuration: ArgosConfiguration(application: application), queue: disk)
         client.start()
         var read = false
         func message() -> String { read = true; return canary }
@@ -98,7 +104,7 @@ private func makeClient(consent: Bool = true, catalog: [String: [String]] = [:],
     @Test func aCapturedEventMatchesTheSharedExample() throws {
         let disk = Disk()
         let client = try ArgosClient(
-            configuration: ArgosConfiguration(application: application, consent: true), queue: Disk.Queue(disk: disk),
+            configuration: ArgosConfiguration(application: application, consent: true), queue: disk,
             now: { Date(timeIntervalSince1970: 1_796_119_200.25) },
             makeID: { UUID(uuidString: "0000000A-0000-4000-8000-00000000000B")! })
         client.start()
@@ -144,6 +150,30 @@ private func makeClient(consent: Bool = true, catalog: [String: [String]] = [:],
         client.setConsent(false)
         #expect(client.state == .disabled)
         #expect(client.status().storageFailures == 2)
+        // Nothing is accepted until the withdrawn events are really gone.
+        client.setConsent(true)
+        #expect(client.captureLog(.error, "x") == nil)
+        #expect(client.state == .degraded)
+        disk.fail(false)
+        #expect(client.captureLog(.error, "x") != nil)
+        #expect(disk.written.count == 1)
+        #expect(client.state == .running)
+    }
+
+    @Test func nothingIsAddedWhileWithdrawnEventsRemain() throws {
+        let disk = Disk()
+        let client = try makeClient(disk: disk)
+        client.captureLog(.info, "x")
+        disk.refusePurges(true)
+        client.setConsent(false)
+        client.setConsent(true)
+        #expect(client.captureLog(.info, "x") == nil)
+        #expect(disk.written.count == 1)
+        #expect(client.state == .degraded)
+        disk.refusePurges(false)
+        #expect(client.captureLog(.info, "x") != nil)
+        #expect(disk.written.count == 1)
+        #expect(disk.purges == 1)
     }
 
     @Test func concurrentCapturesAreAllQueued() async throws {
@@ -154,20 +184,6 @@ private func makeClient(consent: Bool = true, catalog: [String: [String]] = [:],
         }
         #expect(ids.count == 500)
         #expect(client.status().pending == 500)
-    }
-
-    @Test func theMemoryQueueDropsTheOldestEventsAndCountsLosses() throws {
-        var queue = MemoryEventQueue(maximumBytes: 10)
-        let accepted = [1, 2, 3].map { queue.append(Array(repeating: $0, count: 4)) }
-        #expect(accepted == [true, true, true])
-        #expect(queue.events == [[2, 2, 2, 2], [3, 3, 3, 3]])
-        let oversized = queue.append(Array(repeating: 4, count: 11))
-        #expect(!oversized)
-        #expect(queue.losses == ["queue_full": 1, "oversize": 1])
-        queue.purge()
-        #expect(queue.pending == 0)
-        let exact = queue.append(Array(repeating: 5, count: 10))
-        #expect(exact)
     }
 
     @Test(arguments: ["", String(repeating: "é", count: 65)])

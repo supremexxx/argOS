@@ -1,33 +1,55 @@
 # argOS Swift SDK (draft)
 
-Pre-release code for iOS 15 and later. It runs from this repository only; no package is published. It follows the [public SDK contract](../../protocol/contracts/v1/SDK.md) in part, and **it does not send anything yet**.
+Pre-release code for iOS 15 and later. It runs from this repository only; no package is published. It follows the [public SDK contract](../../protocol/contracts/v1/SDK.md) in part.
 
 ```swift
 import Argos
 
 let argos = try ArgosClient(configuration: ArgosConfiguration(
     application: ArgosApplication(id: "example.test", release: "1.0", build: "1", environment: "production"),
-    catalog: ["payload.category": ["checkout"]],
-    consent: true))
+    catalog: [
+        "payload.type": ["Shop.CheckoutError"],
+        "payload.frames[].file": ["Shop/Checkout.swift"],
+        "payload.frames[].function": ["pay()"]
+    ],
+    consent: true,
+    destination: ArgosDestination(endpoint: URL(string: "https://argos.example.test")!, collectionKey: collectionKey),
+    captureUncaughtExceptions: true))
 argos.start()
-argos.captureLog(.warning, "never stored as written", category: "checkout")
+
+do { try pay() } catch { argos.captureError(error) }
+argos.captureLog(.warning, "never stored as written")
+await argos.flush()
 ```
+
+Keep a reference to the client for as long as it should collect and deliver.
 
 ## Behavior
 
-- **Consent** is off unless `consent: true` is given. Without it, the log message is not even evaluated. `setConsent(false)` stops capture and discards what is still local, including a capture in progress.
-- **Privacy**: events are filtered before they are queued. Messages are always redacted. Labels survive only when listed in `catalog`; the application and SDK identity and the category `app` are listed automatically. Never fill the catalog from user data.
-- **Queue**: in memory only, 10 MiB, oldest events dropped first and counted in `status()`. It is lost with the process.
-- **Calls** are safe from any thread and do not throw. Only creating the client throws, on an invalid configuration. `start()` completes before it returns.
+- **Consent** is off unless `consent: true` is given. Without it, errors and log messages are not even read. `setConsent(false)` stops capture and deletes what is waiting, including what an earlier run left on disk.
+- **Privacy**: events are filtered before they are queued. Messages are never kept. Labels survive only when listed in `catalog`, here and in the server's [catalog](../../protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration); the application and SDK identity and the category `app` are listed automatically. Never fill the catalog from user data.
+- **Errors**: `captureError` records the type (`Module.Type`, or the domain of an `NSError`, which includes `URLError`), the types of underlying errors, and the file, function and line of the call. Swift errors carry no stack.
+- **Uncaught exceptions**: with `captureUncaughtExceptions`, an Objective-C exception that nothing catches is saved while the app dies, then the previous handler runs and a later run sends the report. Its frames hold module names and offsets, which cannot be symbolicated yet. `fatalError`, forced unwraps and signals are not captured.
+- **Queue**: with a destination, a SQLite file in Application Support, one for each server, application and environment, excluded from backups, at most 10 MiB and seven days. The oldest events are dropped first and losses are counted in `status()`. If it cannot be opened, for example before the first unlock of the device, events are held in memory until a new client is created. Without a destination, the queue lives in memory.
+- **Delivery**: HTTPS only, without following redirects, every 30 seconds or on `flush()`, GZIP above 1 KiB. Events leave the queue on a per-event acknowledgment or a permanent rejection. Failures back off and honor `Retry-After`. A refused key suspends delivery until a new client is created.
+- **Private certificate authority**: pass its DER certificate in `trustedCertificates`. Only the supplied authorities are then trusted for the endpoint.
+- **Calls** are safe from any thread and do not throw. Only creating the client throws, on an invalid configuration or when another client already uses the same queue. Captures write to disk on the calling thread. `shutdown()` does not wait for the network.
 
 ## Not implemented
 
-Delivery (endpoint, key, transport, retries, flush), persistent queue and seven-day expiry, error and crash capture, breadcrumbs, sessions, traces, flows, performance and network capture, remote configuration, privacy manifest, test application, measurements and packaging. The filter handles the `error` and `log` families and refuses the others. The delivery decisions are ported and tested but not yet used.
+Breadcrumbs, sessions, traces, flows, metrics, performance and network capture, crash and hang capture, sampling, remote configuration, delivery tied to the application life cycle (nothing is sent on entering the background, and there are no background transfers), privacy manifest, measurements and packaging. The filter handles the `error` and `log` families and refuses the others.
 
-Swift Package Manager expects a manifest at the root of a repository to resolve a package by URL. How this package is distributed is still open.
+Swift Package Manager expects a manifest at the root of a repository to resolve a package by URL. How this package is distributed is still open. The choices behind the queue, delivery pauses and error reports are in [ADR 0010](../../docs/adr/0010-swift-queue-and-error-reports.md).
+
+## Test Lab
+
+[`TestLab`](TestLab) is an iOS application that provokes failures on purpose; it must never ship to users. Open `TestLab/ArgosTestLab.xcodeproj` and set `ARGOS_ENDPOINT`, `ARGOS_KEY` and, for a private authority, `ARGOS_CA` (base64 DER) in the scheme's environment.
 
 ## Tests
 
-From the repository root, `npm run test:swift` runs the tests on an iPhone 17 simulator with the latest installed runtime; set `ARGOS_IOS_DESTINATION` to another `xcodebuild` destination. `swift test` in this directory runs them on macOS, which is not a supported platform.
+From the repository root:
 
-The tests read the [shared vectors](../../protocol/fixtures/v1/sdk) from the checkout, so they need a simulator or macOS rather than a device. Verified on the iOS 27.2 simulator and macOS; earlier iOS versions and physical devices are not verified.
+- `npm run test:swift` runs the unit tests on an iPhone 17 simulator with the latest installed runtime; set `ARGOS_IOS_DESTINATION` to another `xcodebuild` destination. `swift test` in this directory runs them on macOS, which is not a supported platform.
+- `npm run test:ios-e2e` drives the Test Lab app against the real server on SQLite and PostgreSQL: server down, lost answer, rate limit, revoked key, untrusted certificate, uncaught exception, withdrawn consent, redirect, and reading the incidents. It launches the app about thirty times and **crashes it on purpose**, once for each database, so macOS may show crash reports. It needs Xcode, Go, OpenSSL and the PostgreSQL server tools; `ARGOS_IOS_SIMULATOR` names a device.
+
+The unit tests read the [shared vectors](../../protocol/fixtures/v1/sdk) from the checkout, so they need a simulator or macOS rather than a device. Verified on the iOS 27.2 simulator and macOS; earlier iOS versions and physical devices are not verified.

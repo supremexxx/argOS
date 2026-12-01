@@ -18,6 +18,7 @@
     "build:sdk": "node sdks/javascript/build.mjs",
     "vectors:sdk": "node protocol/contracts/v1/sdk-vectors.mjs",
     "test:swift": "cd sdks/swift && xcodebuild test -quiet -scheme Argos -destination \"${ARGOS_IOS_DESTINATION:-platform=iOS Simulator,name=iPhone 17,OS=latest}\"",
+    "test:ios-e2e": "node --test tests/e2e/ios.test.mjs",
     "lint": "eslint ."
   },
   "dependencies": {
