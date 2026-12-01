@@ -9,6 +9,8 @@ export interface IssueSummary {
   updated_at: number;
   occurrences: number;
   latest_event_id?: string;
+  event_type?: string;
+  title?: string;
 }
 export interface IssuePage {
   issues: IssueSummary[];
@@ -59,8 +61,21 @@ export interface Credentials {
 }
 
 const KEY = "argos.session";
+const PROJECTS = "argos.projects";
+const REMEMBERED = 10;
 
-export function createApi(store: TabStore, send: typeof fetch = (...args) => fetch(...args)) {
+// Project identifiers are not secrets. They are the only values kept across tabs
+// and restarts, to spare typing them again.
+function recall(history: TabStore | null): string[] {
+  try {
+    const saved: unknown = JSON.parse(history?.getItem(PROJECTS) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string").slice(0, REMEMBERED) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function createApi(store: TabStore, send: typeof fetch = (...args) => fetch(...args), history: TabStore | null = null) {
   let session: { project: string; csrf: string } | null = JSON.parse(store.getItem(KEY) ?? "null");
 
   async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
@@ -90,9 +105,15 @@ export function createApi(store: TabStore, send: typeof fetch = (...args) => fet
 
   return {
     project: () => session?.project ?? null,
+    projects: () => recall(history),
     async login({ login, password, projectId, code }: Credentials) {
       const result = await request<{ csrf_token: string }>("POST", "/api/v1/session/login", { login, password, project_id: projectId, code });
       remember(projectId, result.csrf_token);
+      try {
+        history?.setItem(PROJECTS, JSON.stringify([projectId, ...recall(history).filter(id => id !== projectId)].slice(0, REMEMBERED)));
+      } catch {
+        // Signing in does not depend on storage being available.
+      }
     },
     // The server rotates the session, and ends it when the code is wrong.
     async proveMfa(code: string) {

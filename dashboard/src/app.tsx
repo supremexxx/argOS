@@ -41,7 +41,8 @@ function SignIn({ api, notice, onDone }: { api: Api; notice: string; onDone: () 
       <form onSubmit={submit}>
         <label>Login<input name="login" autoComplete="username" required /></label>
         <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
-        <label>Project ID<input name="project" required pattern="[0-9a-f\-]{36}" /></label>
+        <label>Project ID<input name="project" required pattern="[0-9a-f\-]{36}" list="known-projects" defaultValue={api.projects()[0] ?? ""} /></label>
+        <datalist id="known-projects">{api.projects().map(id => <option key={id} value={id} />)}</datalist>
         <label>MFA code<input name="code" inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code" /></label>
         <button disabled={busy}>Sign in</button>
       </form>
@@ -89,7 +90,7 @@ function Detail({ api, issue, onChanged, onFailure }: { api: Api; issue: IssueSu
   const payload = event?.payload;
   return (
     <section className="card" aria-label="Incident detail">
-      <h2>{payload?.type ?? payload?.category ?? "Incident"}</h2>
+      <h2>{payload?.type ?? payload?.category ?? issue.title ?? "Incident"}</h2>
       <p className="muted"><code>{issue.issue_id}</code></p>
       <label>Status
         <select value={issue.status} onChange={change => void triage(change.target.value as Status)}>
@@ -190,7 +191,9 @@ function Incidents({ api, onSignedOut }: { api: Api; onSignedOut: (notice: strin
             {issues?.map(issue => (
               <li key={issue.issue_id}>
                 <button aria-pressed={issue.issue_id === selected} onClick={() => setSelected(issue.issue_id)}>
-                  <strong>{issue.status}</strong>
+                  <strong>{issue.title || "Incident"}</strong>
+                  <span>{issue.status}</span>
+                  {issue.event_type && <span className="muted">{issue.event_type}</span>}
                   <span>{issue.occurrences} occurrence{issue.occurrences === 1 ? "" : "s"}</span>
                   <span className="muted">{new Date(issue.updated_at / 1000).toLocaleString()}</span>
                   <code>{issue.issue_id.slice(0, 8)}</code>

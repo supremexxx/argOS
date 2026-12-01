@@ -1571,6 +1571,14 @@
           },
           "latest_event_id": {
             "type": "string"
+          },
+          "event_type": {
+            "type": "string",
+            "description": "Latest event type. Present only with events.read."
+          },
+          "title": {
+            "type": "string",
+            "description": "Filtered error type or crash category of the latest event. Present only with events.read."
           }
         }
       },

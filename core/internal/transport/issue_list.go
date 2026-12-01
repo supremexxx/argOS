@@ -15,6 +15,7 @@ import (
 
 type IssueListAuthorizer interface {
 	CanListIssues(context.Context, identity.Principal, platform.Project) error
+	CanListEvents(context.Context, identity.Principal, platform.Project) error
 }
 type IssueLister interface {
 	ListIssues(context.Context, grouping.IssueQuery) (grouping.IssuePage, error)
@@ -78,7 +79,13 @@ func (h IssueListHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAccessError(w, err)
 		return
 	}
-	page, err := h.Issues.ListIssues(r.Context(), grouping.IssueQuery{Project: project, Status: status, Cursor: cursor, Limit: limit})
+	// Descriptions come from event content, so they need event access too.
+	describe, err := h.mayDescribe(r.Context(), principal, project)
+	if err != nil {
+		writeAccessError(w, err)
+		return
+	}
+	page, err := h.Issues.ListIssues(r.Context(), grouping.IssueQuery{Project: project, Status: status, Cursor: cursor, Limit: limit, Describe: describe})
 	if err != nil {
 		writeAccessError(w, err)
 		return
@@ -88,5 +95,26 @@ func (h IssueListHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAccessError(w, err)
 		return
 	}
+	if describe {
+		if describe, err = h.mayDescribe(r.Context(), principal, project); err != nil {
+			writeAccessError(w, err)
+			return
+		}
+	}
+	if !describe {
+		for i := range page.Issues {
+			page.Issues[i].Type, page.Issues[i].Title = "", ""
+		}
+	}
 	_ = json.NewEncoder(w).Encode(page)
+}
+
+// mayDescribe treats a refusal as a plain no, and reports other failures.
+func (h IssueListHandler) mayDescribe(ctx context.Context, principal identity.Principal, project platform.Project) (bool, error) {
+	switch err := h.Access.CanListEvents(ctx, principal, project); platform.Public(err) {
+	case platform.NotFound, platform.Forbidden:
+		return false, nil
+	default:
+		return err == nil, err
+	}
 }

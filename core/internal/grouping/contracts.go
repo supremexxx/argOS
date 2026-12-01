@@ -55,11 +55,15 @@ type IssueSummary struct {
 	UpdatedAt   int64  `json:"updated_at"`
 	Occurrences int64  `json:"occurrences"`
 	LatestEvent string `json:"latest_event_id,omitempty"`
+	// Type and Title describe the latest event, for callers who may read events.
+	Type  string `json:"event_type,omitempty"`
+	Title string `json:"title,omitempty"`
 }
 type IssueQuery struct {
 	Project        platform.Project
 	Status, Cursor string
 	Limit          int
+	Describe       bool
 }
 type IssuePage struct {
 	Issues []IssueSummary `json:"issues"`

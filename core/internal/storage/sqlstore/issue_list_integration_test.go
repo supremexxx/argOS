@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +40,9 @@ func TestIssueList(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err = receiver.StoreAndEnqueue(ctx, alpha, event(name, "error.exception")); err != nil {
+				received := event(name, "error.exception")
+				received.JSON = strings.Replace(received.JSON, "{", `{"payload":{"type":"Error`+name+`"},`, 1)
+				if _, err = receiver.StoreAndEnqueue(ctx, alpha, received); err != nil {
 					t.Fatal(err)
 				}
 				m.ok("INSERT INTO issue_occurrences(project_id,event_id,issue_id) VALUES($1,$2,$3)", alpha, key(name), key("newest"))
@@ -51,6 +54,13 @@ func TestIssueList(t *testing.T) {
 			top := first.Issues[0]
 			if top.ID != key("newest") || top.Occurrences != 2 || top.LatestEvent != key("second") {
 				t.Fatal("summary", top)
+			}
+			if top.Title != "" || top.Type != "" {
+				t.Fatal("described without asking", top)
+			}
+			described, err := store.ListIssues(ctx, grouping.IssueQuery{Project: alpha, Limit: 1, Describe: true})
+			if err != nil || described.Issues[0].Title != "Errorsecond" || described.Issues[0].Type != "error.exception" {
+				t.Fatal("description", described, err)
 			}
 			rest, err := store.ListIssues(ctx, grouping.IssueQuery{Project: alpha, Limit: 2, Cursor: first.Next})
 			if err != nil || len(rest.Issues) != 1 || rest.Next != "" || rest.Issues[0].ID == first.Issues[1].ID || rest.Issues[0].ID == top.ID || rest.Issues[0].Occurrences != 0 || rest.Issues[0].LatestEvent != "" {
