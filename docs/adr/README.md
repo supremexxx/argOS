@@ -15,3 +15,4 @@ The design baseline v2.0.1 proposes ADR-001 to ADR-074. The files here record de
 | [0009](0009-sdk-order-and-conformance.md) | SDK order, minimum versions and shared conformance | accepted (owner) |
 | [0010](0010-swift-queue-and-error-reports.md) | Swift queue, delivery pauses and error reports | accepted (owner) |
 | [0011](0011-android-sdk.md) | Android SDK structure and error reports | accepted (owner) |
+| [0012](0012-context-and-sessions.md) | Device context, breadcrumbs and sessions | accepted (owner) |

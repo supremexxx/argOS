@@ -6,6 +6,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { planDelivery } from "./acknowledgment.mjs";
 import { createPrivacyPolicy, filterForPersistence } from "./privacy.mjs";
+import { emptySessionState, sessionStep } from "./sessions.mjs";
 
 export const vectorsDirectory = new URL("../../fixtures/v1/sdk/", import.meta.url);
 export const canary = "SYNTHETIC_PRIVATE_CANARY";
@@ -28,7 +29,7 @@ const catalog = {
   "payload.frames[].file": ["Demo/Cart.swift"], "payload.frames[].module": ["Demo"],
   "payload.causes[].type": ["CauseError"], "payload.causes[].frames[].function": ["demo"],
   "attributes.phase": ["read"], "attributes.source": ["cache"], "attributes.reason": ["timeout"],
-  "breadcrumbs[].name": ["open", "close"]
+  "breadcrumbs[].name": ["open", "close"], "payload.end_reason": ["timeout"], "payload.screen": ["Cart"]
 };
 
 function privacyCases() {
@@ -130,7 +131,106 @@ function privacyCases() {
   refuse("log without a category", { ...log, payload: { message: canary } }, { family: "log" });
   refuse("log without a message", { ...log, payload: { category: "app" } }, { family: "log" });
 
+  const session = (type, body, changes = {}) => ({ ...error, event_type: "session." + type, session_id: uuid(7), payload: body, ...changes });
+  const sessions = { family: "session" };
+  keep("session start", session("start", { state: "started", user: canary }), sessions);
+  for (const state of ["active", "background", "resumed", "unknown"]) keep("heartbeat " + state, session("heartbeat", { state }), sessions);
+  for (const state of ["ended", "crashed", "unknown"]) keep("session end " + state, session("end", { state, end_reason: "timeout" }), sessions);
+  keep("unlisted end reason", session("end", { state: "ended", end_reason: canary }), sessions);
+  refuse("start with another state", session("start", { state: "active" }), sessions);
+  refuse("heartbeat that starts", session("heartbeat", { state: "started" }), sessions);
+  refuse("end that goes to background", session("end", { state: "background" }), sessions);
+  refuse("unknown session state", session("heartbeat", { state: canary }), sessions);
+  refuse("session without a state", session("start", {}), sessions);
+  refuse("unknown session type", session("pause", { state: "active" }), sessions);
+  refuse("session event without a session", without(session("start", { state: "started" }), "session_id"), sessions);
+  refuse("empty listed end reason", session("end", { state: "ended", end_reason: "" }), { family: "session", catalog: { ...catalog, "payload.end_reason": [""] } });
+
+  const lifecycle = (type, body) => ({ ...error, event_type: "lifecycle." + type, payload: body });
+  const cycle = { family: "lifecycle" };
+  keep("foreground", lifecycle("foreground", { transition: "foreground", extra: canary }), cycle);
+  keep("background during a session", { ...lifecycle("background", { transition: "background" }), session_id: uuid(7) }, cycle);
+  refuse("transition of the other type", lifecycle("foreground", { transition: "background" }), cycle);
+  refuse("missing transition", lifecycle("background", {}), cycle);
+
+  const screen = body => ({ ...error, event_type: "navigation.screen", payload: body });
+  const navigation = { family: "navigation" };
+  keep("listed screen", screen({ screen: "Cart", title: canary }), navigation);
+  keep("unlisted screen", screen({ screen: canary }), navigation);
+  keep("unlisted long screen", screen({ screen: "x".repeat(300) }), navigation);
+  refuse("missing screen", screen({}), navigation);
+  refuse("empty listed screen", screen({ screen: "" }), { family: "navigation", catalog: { ...catalog, "payload.screen": [""] } });
+
+  const allDevice = { ...catalog, device: ["os_name", "os_version", "model"] };
+  const device = { os_name: "iOS", os_version: "27.2", model: "iPhone18,3" };
+  const withDevice = (value, options = { catalog: allDevice }) => [top({ device: value }), options];
+  keep("device context is removed by default", ...withDevice(device, {}));
+  keep("device context when the catalog allows it", ...withDevice({ ...device, id: canary, name: canary, locale: canary }));
+  keep("only the allowed device fields", ...withDevice(device, { catalog: { ...catalog, device: ["os_name"] } }));
+  keep("Android device", ...withDevice({ os_name: "Android", os_version: "6.0", model: "Android SDK built for arm64" }));
+  keep("model with punctuation", ...withDevice({ model: "moto g(7) power_2+.x-1" }));
+  keep("longest model", ...withDevice({ model: "m".repeat(64) }));
+  for (const [name, value] of [
+    ["unknown system", { os_name: canary }], ["system in another case", { os_name: "ios" }],
+    ["version with words", { os_version: "16 beta" }], ["version with a line break", { os_version: "16\n" }],
+    ["version with five parts", { os_version: "1.2.3.4.5" }], ["model too long", { model: "m".repeat(65) }],
+    ["model with a line break", { model: "Pixel\n" }], ["model with a slash", { model: "a/" + canary }],
+    ["model starting with a space", { model: " Pixel" }], ["model with accents", { model: "Pixel é" }],
+    ["fields of other types", { os_name: 1, os_version: 16, model: [canary] }], ["null fields", { os_name: null, model: null }],
+    ["device as a list", [canary]], ["null device", null]
+  ]) keep("device ignored: " + name, ...withDevice(value));
+
   return cases;
+}
+
+// `want` names the events of each step as `type` or `type:state:reason`.
+function sessionCases() {
+  const minute = 60_000;
+  const start = Date.parse("2026-12-01T10:00:00Z");
+  const id = n => uuid(700 + n);
+  const cases = [];
+  const add = (name, steps, options = {}) => cases.push({ name, automatic: options.automatic ?? true, timeoutMs: options.timeoutMs ?? 30 * minute, steps });
+  const step = (kind, minutes, want = [], n) => ({ input: { kind, now: start + minutes * minute, ...(n ? { id: id(n) } : {}) }, want });
+  const started = ["session.start:started", "lifecycle.foreground"];
+  const left = ["session.heartbeat:background", "lifecycle.background"];
+  const resumed = ["session.heartbeat:resumed", "lifecycle.foreground"];
+
+  add("a first launch starts a session in the foreground", [step("launch", 0), step("foreground", 0, started, 1)]);
+  add("repeated transitions change nothing", [step("background", 0), step("foreground", 0, started, 1), step("foreground", 1, [], 2), step("background", 2, left), step("background", 3)]);
+  add("a short absence resumes the session", [step("foreground", 0, started, 1), step("background", 1, left), step("foreground", 30.9, resumed, 2)]);
+  add("an absence of thirty minutes starts another session", [step("foreground", 0, started, 1), step("background", 1, left), step("foreground", 31, ["session.end:ended:timeout", ...started], 2)]);
+  add("activity in the background does not postpone the timeout", [step("foreground", 0, started, 1), step("background", 1, left), step("capture", 25), step("foreground", 31, ["session.end:ended:timeout", ...started], 2)]);
+  add("a clock moved back does not end the session", [step("foreground", 60, started, 1), step("background", 61, left), step("foreground", 0, resumed, 2)]);
+  add("an interrupted session ends as unknown at its last activity", [step("foreground", 0, started, 1), step("capture", 5), step("launch", 90, ["session.end:unknown:interrupted"]), step("capture", 91)]);
+  add("a saved crash ends the session as crashed", [step("foreground", 0, started, 1), step("crash", 2), step("launch", 3, ["session.end:crashed:interrupted"])]);
+  add("a capture with an earlier time keeps the last activity", [step("foreground", 10, started, 1), step("capture", 2), step("launch", 20, ["session.end:unknown:interrupted"])]);
+  add("a crash or capture without a session is nothing", [step("crash", 0), step("capture", 1), step("end", 2), step("shutdown", 3), step("launch", 4)]);
+  add("a session can be started and ended by hand", [step("foreground", 0, started, 1), step("start", 1, ["session.end:ended:manual", "session.start:started"], 2), step("end", 2, ["session.end:ended:manual"]), step("end", 3)]);
+  add("the next return starts a session after a manual end", [step("foreground", 0, started, 1), step("end", 1, ["session.end:ended:manual"]), step("background", 2, ["lifecycle.background"]), step("foreground", 3, started, 2)]);
+  add("a session started in the background resumes on return", [step("start", 0, ["session.start:started"], 1), step("foreground", 1, resumed, 2)]);
+  add("a session started in the background can expire", [step("start", 0, ["session.start:started"], 1), step("foreground", 30, ["session.end:ended:timeout", ...started], 2)]);
+  add("shutting down ends the session", [step("foreground", 0, started, 1), step("shutdown", 1, ["session.end:ended:shutdown"])]);
+  add("withdrawing consent forgets silently", [step("foreground", 0, started, 1), step("withdraw", 1), step("launch", 2), step("foreground", 2, started, 2)]);
+  const manual = { automatic: false };
+  add("without automatic sessions only the life cycle is reported", [step("launch", 0), step("foreground", 0, ["lifecycle.foreground"], 1), step("background", 1, ["lifecycle.background"])], manual);
+  add("a manual session follows transitions and never expires", [step("start", 0, ["session.start:started"], 1), step("foreground", 1, resumed, 2), step("background", 2, left), step("foreground", 500, resumed, 3)], manual);
+  add("a manual session is also found interrupted", [step("start", 0, ["session.start:started"], 1), step("launch", 5, ["session.end:unknown:interrupted"])], manual);
+  add("another timeout", [step("foreground", 0, started, 1), step("background", 1, left), step("foreground", 2, ["session.end:ended:timeout", ...started], 2)], { timeoutMs: minute });
+  return cases;
+}
+
+export function sessionVectors() {
+  return { cases: sessionCases().map(({ steps, ...vector }) => {
+    let state = emptySessionState();
+    return { ...vector, steps: steps.map(({ input, want }) => {
+      const result = sessionStep(state, input, vector);
+      state = result.state;
+      const names = result.events.map(({ event_type, payload }) =>
+        [event_type, event_type.startsWith("session.") ? payload.state : undefined, payload.end_reason].filter(Boolean).join(":"));
+      assert.deepEqual(names, want, "session expectation: " + vector.name + " at " + input.kind);
+      return { input, events: result.events, state };
+    }) };
+  }) };
 }
 
 export function privacyVectors() {
@@ -286,7 +386,7 @@ export function deliveryVectors() {
   }) };
 }
 
-export const vectorFiles = Object.freeze({ "privacy.json": privacyVectors, "delivery.json": deliveryVectors });
+export const vectorFiles = Object.freeze({ "privacy.json": privacyVectors, "delivery.json": deliveryVectors, "sessions.json": sessionVectors });
 
 // One case per line keeps reviews readable.
 export const serialize = ({ cases }) => "{\"cases\":[\n" + cases.map(vector => JSON.stringify(vector)).join(",\n") + "\n]}\n";

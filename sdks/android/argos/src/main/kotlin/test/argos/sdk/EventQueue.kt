@@ -22,9 +22,16 @@ internal sealed class QueueChange {
     data class Postpone(val id: String, val until: Long, val attempt: Int? = null) : QueueChange()
 }
 
+/** What a commit does to the stored session. */
+internal sealed class SessionUpdate {
+    object Keep : SessionUpdate()
+    data class Save(val record: SessionRecord?) : SessionUpdate()
+}
+
 /**
- * Where filtered events wait. Only the filter's output reaches [append]. The
- * client calls these functions one at a time.
+ * Where filtered events wait, with the session that outlives the process. Only
+ * the filter's output reaches [commit]. The client calls these functions one at
+ * a time.
  */
 internal interface EventQueue {
     /** Prepares the storage. Further calls change nothing. */
@@ -33,8 +40,13 @@ internal interface EventQueue {
     /** Releases the storage. [purge] still works afterwards. */
     fun close()
 
-    /** False when the event cannot be held and was counted as lost. */
-    fun append(event: PendingEvent): Boolean
+    /**
+     * Adds the events and updates the session, all or nothing. False when an
+     * event cannot be held and was counted as lost.
+     */
+    fun commit(events: List<PendingEvent>, session: SessionUpdate): Boolean
+
+    fun session(): SessionRecord?
 
     /** Events whose next attempt is due, oldest first. */
     fun due(time: Long, limit: Int): List<PendingEvent>
@@ -48,8 +60,8 @@ internal interface EventQueue {
     fun expire(time: Long)
 
     /**
-     * Discards every event, opened or not. When it throws, events may remain and
-     * nothing may be delivered until a later purge succeeds.
+     * Discards every event and the session, opened or not. When it throws, they
+     * may remain and nothing may be delivered until a later purge succeeds.
      */
     fun purge()
 
@@ -61,11 +73,23 @@ internal interface EventQueue {
     }
 }
 
+/** One event, leaving the session as it is. */
+internal fun EventQueue.append(event: PendingEvent): Boolean = commit(listOf(event), SessionUpdate.Keep)
+
 /** Bounded queue held in memory; its content is lost with the process. */
 internal class MemoryEventQueue(private val maximumBytes: Int = EventQueue.DEFAULT_BYTES) : EventQueue {
     private val events = ArrayList<PendingEvent>()
     private val counts = LinkedHashMap<String, Int>()
     private var bytes = 0
+    private var stored: SessionRecord? = null
+
+    override fun session(): SessionRecord? = stored
+
+    override fun commit(events: List<PendingEvent>, session: SessionUpdate): Boolean {
+        val held = events.map { add(it) }
+        if (session is SessionUpdate.Save) stored = session.record
+        return false !in held
+    }
 
     override val pending: Int get() = events.size
     override val losses: Map<String, Int> get() = counts.toMap()
@@ -77,7 +101,7 @@ internal class MemoryEventQueue(private val maximumBytes: Int = EventQueue.DEFAU
         counts[reason] = (counts[reason] ?: 0) + number
     }
 
-    override fun append(event: PendingEvent): Boolean {
+    private fun add(event: PendingEvent): Boolean {
         if (event.body.size > maximumBytes) {
             lose("oversize")
             return false
@@ -130,6 +154,7 @@ internal class MemoryEventQueue(private val maximumBytes: Int = EventQueue.DEFAU
     override fun purge() {
         events.clear()
         bytes = 0
+        stored = null
     }
 }
 

@@ -27,11 +27,19 @@ final class Lab: Sendable {
                 "payload.frames[].file": ["ArgosTestLab/Lab.swift"],
                 "payload.frames[].function": ["checkout()"],
                 "payload.frames[].module": ["ArgosTestLab"],
-                "payload.category": ["checkout"]
+                "payload.category": ["checkout"],
+                "payload.screen": ["Checkout"],
+                "breadcrumbs[].name": ["Checkout", "checkout.open"],
+                "attributes.phase": ["checkout"]
             ],
             consent: environment["ARGOS_CONSENT"] != "false",
             destination: destination,
-            captureUncaughtExceptions: true)
+            captureUncaughtExceptions: true,
+            deviceContext: environment["ARGOS_DEVICE"] == "true",
+            // Off unless asked, so that a scenario holds only what it captures.
+            trackLifecycle: environment["ARGOS_LIFECYCLE"] == "true",
+            automaticSessions: environment["ARGOS_LIFECYCLE"] == "true",
+            sessionTimeout: environment["ARGOS_SESSION_TIMEOUT"].flatMap(Double.init) ?? 30 * 60)
         do {
             let client = try ArgosClient(configuration: configuration)
             client.start()
@@ -75,7 +83,8 @@ final class Lab: Sendable {
 }
 
 /// Runs one scenario named by the launch environment, prints the result on a
-/// line of its own and ends the process, except for `hold` and `crash`.
+/// line of its own and ends the process, except for `hold`, `session` and
+/// `crash`.
 enum Scenario {
     static func run(_ name: String, in lab: Lab, environment: [String: String]) async {
         let count = environment["ARGOS_COUNT"].flatMap(Int.init) ?? 1
@@ -93,6 +102,12 @@ enum Scenario {
                 if status.pending == 0 || status.suspended { break }
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
+        case "context":
+            lab.client?.setAttribute(.phase, "checkout")
+            lab.client?.captureScreen("Checkout")
+            lab.client?.addBreadcrumb("checkout.open")
+            lab.checkout()
+            await lab.client?.flush()
         case "withdraw":
             lab.client?.setConsent(false)
             lab.client?.setConsent(true)
@@ -105,6 +120,6 @@ enum Scenario {
         }
         print("ARGOS_RESULT " + lab.summary())
         fflush(stdout)
-        if name != "hold" { exit(0) }
+        if name != "hold" && name != "session" { exit(0) }
     }
 }

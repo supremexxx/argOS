@@ -57,33 +57,60 @@ final class SQLiteEventQueue: EventQueue {
         database = nil
     }
 
-    func append(_ event: PendingEvent) throws -> Bool {
-        guard event.body.count <= maximumBytes else {
-            try transaction { try count("oversize", 1) }
-            try reload()
-            return false
-        }
+    func commit(_ events: [PendingEvent], session: SessionUpdate) throws -> Bool {
+        var held = true
         try recovering {
             try transaction {
-                // The oldest events make room for new ones.
                 var total = bytes
-                var evicted = 0
-                while total + event.body.count > maximumBytes {
-                    let oldest = try rows("SELECT sequence, bytes FROM events ORDER BY sequence LIMIT 1") { ($0.integer(0), $0.integer(1)) }
-                    guard let (sequence, size) = oldest.first else { break }
-                    try run("DELETE FROM events WHERE sequence = ?", [.integer(sequence)])
-                    total -= Int(size)
-                    evicted += 1
+                for event in events {
+                    guard event.body.count <= maximumBytes else {
+                        try count("oversize", 1)
+                        held = false
+                        continue
+                    }
+                    try insert(event, after: &total)
                 }
-                if evicted > 0 { try count("queue_full", evicted) }
-                try run("INSERT INTO events (id, body, bytes, queued_at, attempt, next_at) VALUES (?, ?, ?, ?, ?, ?)", [
-                    .text(event.id), .blob(event.body), .integer(Int64(event.body.count)),
-                    .integer(event.queuedAt), .integer(Int64(event.attempt)), .integer(event.nextAt)
-                ])
+                if case .save(let record) = session { try store(record) }
             }
         }
         try reload()
-        return true
+        return held
+    }
+
+    private func insert(_ event: PendingEvent, after total: inout Int) throws {
+        // The oldest events make room for new ones.
+        var evicted = 0
+        while total + event.body.count > maximumBytes {
+            let oldest = try rows("SELECT sequence, bytes FROM events ORDER BY sequence LIMIT 1") { ($0.integer(0), $0.integer(1)) }
+            guard let (sequence, size) = oldest.first else { break }
+            try run("DELETE FROM events WHERE sequence = ?", [.integer(sequence)])
+            total -= Int(size)
+            evicted += 1
+        }
+        if evicted > 0 { try count("queue_full", evicted) }
+        try run("INSERT INTO events (id, body, bytes, queued_at, attempt, next_at) VALUES (?, ?, ?, ?, ?, ?)", [
+            .text(event.id), .blob(event.body), .integer(Int64(event.body.count)),
+            .integer(event.queuedAt), .integer(Int64(event.attempt)), .integer(event.nextAt)
+        ])
+        total += event.body.count
+    }
+
+    private func store(_ record: SessionRecord?) throws {
+        try run("DELETE FROM session")
+        guard let record else { return }
+        try run("INSERT INTO session (id, last_activity, background_since, crashed) VALUES (?, ?, ?, ?)", [
+            .text(record.id), .integer(record.lastActivity), record.backgroundSince.map { .integer($0) } ?? .null,
+            .integer(record.crashed ? 1 : 0)
+        ])
+    }
+
+    func session() throws -> SessionRecord? {
+        try recovering {
+            try rows("SELECT id, last_activity, background_since, crashed FROM session LIMIT 1") { row in
+                SessionRecord(id: row.text(0), lastActivity: row.integer(1),
+                              backgroundSince: row.isNull(2) ? nil : row.integer(2), crashed: row.integer(3) != 0)
+            }.first
+        }
     }
 
     private static let columns = "SELECT id, body, queued_at, attempt, next_at FROM events"
@@ -165,7 +192,10 @@ final class SQLiteEventQueue: EventQueue {
 
     /// Deletes every event of the open database, then the marker.
     private func erase() throws {
-        try run("DELETE FROM events")
+        try transaction {
+            try run("DELETE FROM events")
+            try run("DELETE FROM session")
+        }
         try run("PRAGMA wal_checkpoint(TRUNCATE)")
         try reload()
         if FileManager.default.fileExists(atPath: markerURL.path) { try file { try FileManager.default.removeItem(at: markerURL) } }
@@ -220,6 +250,7 @@ final class SQLiteEventQueue: EventQueue {
                     bytes INTEGER NOT NULL, queued_at INTEGER NOT NULL, attempt INTEGER NOT NULL, next_at INTEGER NOT NULL)
                 """)
             try run("CREATE TABLE IF NOT EXISTS losses (reason TEXT PRIMARY KEY, count INTEGER NOT NULL)")
+            try run("CREATE TABLE IF NOT EXISTS session (id TEXT NOT NULL, last_activity INTEGER NOT NULL, background_since INTEGER, crashed INTEGER NOT NULL)")
             try reload()
         } catch {
             close()
@@ -280,6 +311,7 @@ final class SQLiteEventQueue: EventQueue {
     private struct Row {
         let statement: OpaquePointer
         func integer(_ column: Int32) -> Int64 { sqlite3_column_int64(statement, column) }
+        func isNull(_ column: Int32) -> Bool { sqlite3_column_type(statement, column) == SQLITE_NULL }
         func text(_ column: Int32) -> String {
             sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
         }

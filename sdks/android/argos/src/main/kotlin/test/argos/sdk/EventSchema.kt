@@ -1,11 +1,17 @@
 package test.argos.sdk
 
 // The part of `protocol/schemas/v1/telemetry-envelope.schema.json` that applies
-// to a filtered error or log event. The filter has already fixed which fields
+// to a filtered event of an implemented family. The filter has already fixed which fields
 // exist; this checks their presence, types and formats.
 
 internal object EventSchema {
-    private val types = setOf("error.exception", "error.handled", "log.entry")
+    private val sessionStates = mapOf(
+        "session.start" to setOf("started"),
+        "session.heartbeat" to setOf("active", "background", "resumed", "unknown"),
+        "session.end" to setOf("ended", "crashed", "unknown"),
+    )
+    private val types = setOf("error.exception", "error.handled", "log.entry", "navigation.screen") +
+        sessionStates.keys + setOf("lifecycle.foreground", "lifecycle.background")
     private val severities = setOf("debug", "info", "warning", "error", "fatal")
     private val locations = listOf("function", "file", "module", "address", "raw")
 
@@ -25,9 +31,14 @@ internal object EventSchema {
         val payload = event["payload"] as? Map<*, *>
         if (!valid || payload == null) return false
         if (type == "log.entry") {
-            return event.containsKey("severity") && payload["message"] is String &&
-                text(payload["category"]) { it.isNotEmpty() && utf8Length(it) <= 128 }
+            return event.containsKey("severity") && payload["message"] is String && text(payload["category"], ::isName)
         }
+        sessionStates[type]?.let { states ->
+            return event.containsKey("session_id") && text(payload["state"]) { it in states } &&
+                optional(payload, "end_reason", ::nonEmpty)
+        }
+        if (type.startsWith("lifecycle.")) return payload["transition"] == type.removePrefix("lifecycle.")
+        if (type == "navigation.screen") return text(payload["screen"], ::isName)
         return error(payload, type == "error.handled")
     }
 
@@ -50,6 +61,9 @@ internal object EventSchema {
                 listOf("line", "column").all { optional(frame, it, ::isIndex) }
         }
     }
+
+    /** A logical name of at most 128 bytes. */
+    private fun isName(value: String): Boolean = value.isNotEmpty() && utf8Length(value) <= 128
 
     private fun isIndex(value: Any?): Boolean {
         val number = (value as? Number)?.toDouble() ?: return false

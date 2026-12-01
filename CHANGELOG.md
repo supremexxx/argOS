@@ -15,6 +15,8 @@ No version has been released.
 - Draft public SDK contract and shared conformance vectors for privacy and delivery.
 - Draft Swift SDK for iOS: consent, error, exception and log capture, privacy filter, persistent queue, delivery and a test application.
 - Draft Android SDK with the same scope, and a test application.
+- Breadcrumbs, screens, attributes, lifecycle events and sessions in the Swift and Android SDKs, with shared session vectors.
+- Opt-in device context (system, version, model) in the privacy contract and ingestion filter.
 - Draft dashboard for sign-in, incidents and triage.
 - Project roles, request limits, session replacement at sign-in, further organizations.
 - Credential rotation with overlap, secrets from files, MFA re-encryption, audit reading, project export and deletion.

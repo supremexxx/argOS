@@ -31,10 +31,10 @@ internal object VectorRunner {
 
     fun privacy(file: Fields) {
         val cases = cases(file)
-        assertTrue("every case is read", cases.size >= 80)
+        assertTrue("every case is read", cases.size >= 120)
         for (case in cases) {
             val name = case["name"] as String
-            assertTrue(name, case["family"] in listOf("error", "log"))
+            assertTrue(name, case["family"] in listOf("error", "log", "session", "lifecycle", "navigation"))
             val catalog = PrivacyCatalog(
                 (case["catalog"] as Fields).entries.associate { (path, labels) ->
                     path as String to (labels as List<*>).map { it as String }
@@ -52,6 +52,41 @@ internal object VectorRunner {
             // Filtering is stable, and what is written reads back unchanged.
             assertEquals(name, expected, PrivacyFilter.filter(clean, catalog))
             assertEquals(name, expected, Json.parse(written)?.value)
+        }
+    }
+
+    fun sessions(file: Fields) {
+        val cases = cases(file)
+        assertTrue("every case is read", cases.size >= 20)
+        for (case in cases) {
+            val name = case["name"] as String
+            val rules = SessionMachine.Rules(case["automatic"] as Boolean, long(case["timeoutMs"]))
+            var state = SessionState()
+            for (step in (case["steps"] as List<*>).map { it as Fields }) {
+                val input = step["input"] as Fields
+                val kind = input["kind"] as String
+                val result = SessionMachine.step(
+                    state, SessionInput.valueOf(kind.uppercase(java.util.Locale.US)), long(input["now"]),
+                    { input["id"] as String? ?: "missing" }, rules,
+                )
+                state = result.state
+                val events = result.events.map { event ->
+                    buildMap<String, Any> {
+                        put("event_type", event.type)
+                        event.sessionId?.let { put("session_id", it) }
+                        put("at", event.at.toDouble())
+                        put("payload", event.payload)
+                    }
+                }
+                assertEquals("$name at $kind", step["events"], events)
+                val session = state.session?.let {
+                    mapOf(
+                        "id" to it.id, "lastActivity" to it.lastActivity.toDouble(),
+                        "backgroundSince" to it.backgroundSince?.toDouble(), "crashed" to it.crashed,
+                    )
+                }
+                assertEquals("$name at $kind", step["state"], mapOf("foreground" to state.foreground, "session" to session))
+            }
         }
     }
 
@@ -138,6 +173,26 @@ internal object QueueContract {
         assertEquals(listOf<Any>(queued(4).id, 0, 9000L), listOf<Any>(found.id, found.attempt, found.nextAt))
         assertArrayEquals(queued(4).body, found.body)
         assertNotNull(found)
+    }
+
+    fun keepsTheSessionWithItsEvents(queue: EventQueue) {
+        // The queue holds at most ten bytes.
+        assertNull(queue.session())
+        val record = SessionRecord(queued(9).id, 5, null)
+        assertTrue(queue.commit(listOf(queued(1), queued(2)), SessionUpdate.Save(record)))
+        assertEquals(record, queue.session())
+        val later = record.copy(backgroundSince = 7, crashed = true)
+        assertFalse(queue.commit(listOf(queued(3, bytes = 11), queued(4)), SessionUpdate.Save(later)))
+        assertEquals(later, queue.session())
+        queue.commit(emptyList(), SessionUpdate.Keep)
+        assertEquals(later, queue.session())
+        assertEquals(2, queue.pending)
+        queue.commit(emptyList(), SessionUpdate.Save(null))
+        assertNull(queue.session())
+        queue.commit(emptyList(), SessionUpdate.Save(record))
+        queue.purge()
+        queue.open()
+        assertNull(queue.session())
     }
 
     fun limitsAndExpires(queue: EventQueue) {

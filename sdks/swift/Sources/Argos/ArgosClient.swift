@@ -1,6 +1,6 @@
 import Foundation
 
-/// Runtime of the SDK: lifecycle, consent, capture and delivery. Every operation
+/// Runtime of the SDK: lifecycle, consent, context, sessions, capture and delivery. Every operation
 /// is safe from any thread and none throws into the application.
 public final class ArgosClient: @unchecked Sendable {
     static let sdkName = "argos.swift"
@@ -16,6 +16,10 @@ public final class ArgosClient: @unchecked Sendable {
     private let directory: QueueDirectory?
     private let flushInterval: TimeInterval
     private let capturesUncaught: Bool
+    private let sendsDeviceContext: Bool
+    private let tracksLifecycle: Bool
+    private let observesLifecycle: Bool
+    private let sessionRules: SessionMachine.Rules
     private let now: @Sendable () -> Date
     private let makeID: @Sendable () -> UUID
     private let random: @Sendable () -> Double
@@ -39,8 +43,29 @@ public final class ArgosClient: @unchecked Sendable {
     private var compresses = true
     private var delivery: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
+    private var observer: LifecycleObserver?
+    /// Where the application is, followed even without consent as it is not
+    /// collected then.
+    private var inForeground = false
+    /// The session, once collection has begun and read what an earlier run left.
+    private var sessions: SessionState?
+    private var breadcrumbs: [String] = []
+    private var attributes: [ArgosAttribute: String] = [:]
+    private var device: [String: String]?
 
     private enum Phase { case uninitialized, started, stopped }
+
+    private static let breadcrumbLimit = 100
+    private static let lifecycleBreadcrumbs = ["app.foreground", "app.background"]
+
+    /// What an event takes from the client when its capture begins.
+    private struct Context {
+        let epoch: Int
+        var sessionID: String?
+        let breadcrumbs: [String]
+        let attributes: [ArgosAttribute: String]
+        let device: [String: String]?
+    }
 
     private struct Batch {
         let events: [PendingEvent]
@@ -51,19 +76,19 @@ public final class ArgosClient: @unchecked Sendable {
     /// Reports an invalid configuration. Nothing is read or written until `start`.
     public convenience init(configuration: ArgosConfiguration) throws {
         guard let settings = configuration.destination else {
-            try self.init(configuration: configuration, queue: MemoryEventQueue())
+            try self.init(configuration: configuration, queue: MemoryEventQueue(), observesLifecycle: true)
             return
         }
         let destination = try Destination(settings)
         let directory = try QueueDirectory(claiming: QueueDirectory.standard(origin: destination.origin, application: configuration.application))
         try self.init(configuration: configuration, queue: SQLiteEventQueue(directory: directory.url),
                       transport: HTTPSTransport(destination: destination), directory: directory,
-                      flushInterval: Double(Delivery.flushMilliseconds) / 1000)
+                      flushInterval: Double(Delivery.flushMilliseconds) / 1000, observesLifecycle: true)
     }
 
     /// A zero `flushInterval` leaves delivery to explicit calls of `flush`.
     init(configuration: ArgosConfiguration, queue: any EventQueue, transport: (any Transport)? = nil,
-         directory: QueueDirectory? = nil, flushInterval: TimeInterval = 0,
+         directory: QueueDirectory? = nil, flushInterval: TimeInterval = 0, observesLifecycle: Bool = false,
          now: @escaping @Sendable () -> Date = { Date() }, makeID: @escaping @Sendable () -> UUID = { UUID() },
          random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) }) throws {
         var vocabulary = configuration.catalog
@@ -82,7 +107,18 @@ public final class ArgosClient: @unchecked Sendable {
         allow("sdk.name", Self.sdkName)
         allow("sdk.version", Self.sdkVersion)
         allow("payload.category", Self.defaultCategory)
+        SessionMachine.endReasons.forEach { allow("payload.end_reason", $0) }
+        if configuration.trackLifecycle { Self.lifecycleBreadcrumbs.forEach { allow("breadcrumbs[].name", $0) } }
+        if configuration.deviceContext { DeviceContext.fields.forEach { allow("device", $0) } }
         catalog = try PrivacyCatalog(vocabulary)
+        guard configuration.sessionTimeout >= 1, configuration.sessionTimeout <= 366 * 24 * 3600 else {
+            throw ArgosConfigurationError.invalidSessionTimeout
+        }
+        sessionRules = SessionMachine.Rules(automatic: configuration.automaticSessions,
+                                            timeout: Int64(configuration.sessionTimeout * 1000))
+        sendsDeviceContext = configuration.deviceContext
+        tracksLifecycle = configuration.trackLifecycle
+        self.observesLifecycle = observesLifecycle
         application = configuration.application
         consent = configuration.consent
         capturesUncaught = configuration.captureUncaughtExceptions
@@ -96,6 +132,7 @@ public final class ArgosClient: @unchecked Sendable {
     }
 
     deinit {
+        observer?.stop()
         ticker?.cancel()
         transport?.invalidate()
     }
@@ -109,10 +146,19 @@ public final class ArgosClient: @unchecked Sendable {
             guard phase == .uninitialized else { return false }
             phase = .started
             openQueue()
+            beginSessions()
             if transport != nil, flushInterval > 0 { ticker = makeTicker() }
             return true
         }
-        if started, capturesUncaught { UncaughtExceptions.observe(self) }
+        guard started else { return }
+        if capturesUncaught { UncaughtExceptions.observe(self) }
+        if observesLifecycle, tracksLifecycle {
+            // Outside the lock, as the observer reports the current state at once.
+            let created = LifecycleObserver(client: self)
+            lock.withLock {
+                if phase == .started { observer = created } else { created.stop() }
+            }
+        }
     }
 
     /// Stops for good without waiting for the network. A persistent queue keeps
@@ -121,7 +167,10 @@ public final class ArgosClient: @unchecked Sendable {
         UncaughtExceptions.forget(self)
         lock.withLock {
             guard phase != .stopped else { return }
+            drive(.shutdown)
             phase = .stopped
+            observer?.stop()
+            observer = nil
             delivery?.cancel()
             ticker?.cancel()
             queue.close()
@@ -140,12 +189,125 @@ public final class ArgosClient: @unchecked Sendable {
     public func setConsent(_ granted: Bool) {
         lock.withLock {
             consent = granted
-            guard !granted else { return }
+            if granted {
+                beginSessions()
+                return
+            }
             consentEpoch += 1
             delivery?.cancel()
+            sessions = nil
+            breadcrumbs.removeAll()
+            attributes.removeAll()
             purgeRequired = true
             purge()
         }
+    }
+
+    // MARK: - Context and sessions
+
+    /// Remembers a listed name, to join the events captured from now on. The
+    /// last hundred are kept, in memory. False when it was not kept.
+    @discardableResult
+    public func addBreadcrumb(_ name: String) -> Bool {
+        lock.withLock { collecting && leaveBreadcrumb(name) }
+    }
+
+    /// Sets or, with nil, removes an attribute of the events captured from now
+    /// on. The value must be listed under `attributes.<name>`.
+    @discardableResult
+    public func setAttribute(_ attribute: ArgosAttribute, _ value: String?) -> Bool {
+        lock.withLock {
+            guard collecting else { return false }
+            if let value, !catalog.allows("attributes." + attribute.rawValue, value) { return false }
+            attributes[attribute] = value
+            return true
+        }
+    }
+
+    /// Records that a screen is shown, and leaves a breadcrumb when its name is
+    /// also listed under `breadcrumbs[].name`.
+    @discardableResult
+    public func captureScreen(_ name: String) -> UUID? {
+        addBreadcrumb(name)
+        return capture { event in
+            event.append("payload", .object(["screen": .string(name)]))
+            return "navigation.screen"
+        }
+    }
+
+    /// Ends the current session, if any, and starts another.
+    public func startSession() {
+        lock.withLock { drive(.start) }
+    }
+
+    public func endSession() {
+        lock.withLock { drive(.end) }
+    }
+
+    /// Called by the SDK from the notifications of UIKit. Call it yourself only
+    /// where there are none, as in an application extension.
+    public func applicationEnteredForeground() {
+        lock.withLock {
+            inForeground = true
+            enterForeground()
+        }
+    }
+
+    public func applicationEnteredBackground() {
+        lock.withLock {
+            inForeground = false
+            guard tracksLifecycle, sessions?.foreground == true else { return }
+            leaveBreadcrumb(Self.lifecycleBreadcrumbs[1])
+            drive(.background)
+        }
+    }
+
+    /// The lock is held.
+    private func enterForeground() {
+        guard tracksLifecycle, inForeground, collecting, sessions?.foreground == false else { return }
+        leaveBreadcrumb(Self.lifecycleBreadcrumbs[0])
+        drive(.foreground)
+    }
+
+    @discardableResult
+    private func leaveBreadcrumb(_ name: String) -> Bool {
+        guard catalog.allows("breadcrumbs[].name", name) else { return false }
+        breadcrumbs.append(name)
+        if breadcrumbs.count > Self.breadcrumbLimit { breadcrumbs.removeFirst() }
+        return true
+    }
+
+    /// Collection begins: reports the session an earlier run left, then follows
+    /// this one. The lock is held.
+    private func beginSessions() {
+        guard collecting, sessions == nil, ready(), let stored = write({ try queue.session() }) else { return }
+        sessions = SessionState(session: stored)
+        drive(.launch)
+        enterForeground()
+    }
+
+    /// Applies one input to the session and records what it reports, together.
+    /// The lock is held.
+    private func drive(_ input: SessionInput) {
+        guard collecting else { return }
+        if sessions == nil { beginSessions() }
+        guard let current = sessions, ready() else { return }
+        let time = now()
+        let result = SessionMachine.step(current, input, now: Self.milliseconds(time),
+                                         newID: { makeID().uuidString.lowercased() }, rules: sessionRules)
+        sessions = result.state
+        let events = result.events.compactMap { reported -> PendingEvent? in
+            let date = Date(timeIntervalSince1970: Double(reported.at) / 1000)
+            var context = context()
+            // A session event belongs to the session it reports, even one that ended.
+            context.sessionID = reported.sessionID
+            return build(context, at: date, queuedAt: Self.milliseconds(time)) { event in
+                event.append("payload", .object(JSONObject(reported.payload.map { (key: $0.key, value: .string($0.value)) })))
+                return reported.type
+            }?.event
+        }
+        guard !events.isEmpty || result.state.session != current.session else { return }
+        _ = write { try queue.commit(events, session: .save(result.state.session)) }
     }
 
     public func status() -> ArgosStatus {
@@ -185,7 +347,7 @@ public final class ArgosClient: @unchecked Sendable {
 
     /// Saves an exception that is about to end the process. A later run sends it.
     func captureUncaught(_ exception: NSException) {
-        capture(patience: 1) { event in
+        capture(patience: 1, activity: .crash) { event in
             event.append("severity", .string(ArgosSeverity.fatal.rawValue))
             event.append("payload", .object(ErrorReport.payload(of: exception, handled: false)))
             return "error.exception"
@@ -196,10 +358,34 @@ public final class ArgosClient: @unchecked Sendable {
     /// on, outside the lock, and returns the event type. With `patience`, the
     /// capture is abandoned rather than waiting longer for the lock.
     @discardableResult
-    private func capture(patience: TimeInterval? = nil, _ fill: (inout JSONObject) -> String) -> UUID? {
-        guard let epoch = locked(patience, { collecting ? consentEpoch : nil }) ?? nil else { return nil }
-        let id = makeID()
+    private func capture(patience: TimeInterval? = nil, activity: SessionInput = .capture,
+                         _ fill: (inout JSONObject) -> String) -> UUID? {
+        guard let context = locked(patience, { collecting ? self.context() : nil }) ?? nil else { return nil }
         let time = now()
+        guard let built = build(context, at: time, queuedAt: Self.milliseconds(time), fill) else { return nil }
+        return locked(patience) { () -> UUID? in
+            guard collecting, consentEpoch == context.epoch, ready() else { return nil }
+            var update = SessionUpdate.keep
+            if let current = sessions, current.session != nil {
+                let next = SessionMachine.step(current, activity, now: Self.milliseconds(time), newID: { "" }, rules: sessionRules).state
+                sessions = next
+                update = .save(next.session)
+            }
+            return write { try queue.commit([built.event], session: update) } == true ? built.id : nil
+        } ?? nil
+    }
+
+    /// The lock is held.
+    private func context() -> Context {
+        if sendsDeviceContext, device == nil { device = DeviceContext.current() }
+        return Context(epoch: consentEpoch, sessionID: sessions?.session?.id, breadcrumbs: breadcrumbs,
+                       attributes: attributes, device: device)
+    }
+
+    /// The filtered event, ready to be queued, or nil when the filter refuses it.
+    private func build(_ context: Context, at time: Date, queuedAt: Int64,
+                       _ fill: (inout JSONObject) -> String) -> (id: UUID, event: PendingEvent)? {
+        let id = makeID()
         var event: JSONObject = [
             "schema_version": .string("1.0"),
             "event_id": .string(id.uuidString.lowercased()),
@@ -209,13 +395,19 @@ public final class ArgosClient: @unchecked Sendable {
         ]
         let type = fill(&event)
         event.append("event_type", .string(type))
+        if let session = context.sessionID { event.append("session_id", .string(session)) }
+        if !context.breadcrumbs.isEmpty {
+            event.append("breadcrumbs", .array(context.breadcrumbs.map { .object(["name": .string($0)]) }))
+        }
+        if !context.attributes.isEmpty {
+            event.append("attributes", .object(JSONObject(context.attributes.map { (key: $0.key.rawValue, value: .string($0.value)) })))
+        }
+        if let device = context.device {
+            event.append("device", .object(JSONObject(device.map { (key: $0.key, value: .string($0.value)) })))
+        }
         guard let clean = PrivacyFilter.filter(.object(event), catalog: catalog) else { return nil }
-        let pending = PendingEvent(id: id.uuidString.lowercased(), body: JSONValue.object(clean).encoded(),
-                                   queuedAt: Self.milliseconds(time))
-        return locked(patience) { () -> UUID? in
-            guard collecting, consentEpoch == epoch, ready() else { return nil }
-            return write { try queue.append(pending) } == true ? id : nil
-        } ?? nil
+        // Retention counts from the time of queuing, not of the event.
+        return (id, PendingEvent(id: id.uuidString.lowercased(), body: JSONValue.object(clean).encoded(), queuedAt: queuedAt))
     }
 
     private func locked<T>(_ patience: TimeInterval?, _ body: () -> T) -> T? {

@@ -37,6 +37,14 @@ class DeviceVectorTest {
     @Test fun privacyMatchesTheReference() = VectorRunner.privacy(vectorFile("privacy.json"))
 
     @Test fun deliveryMatchesTheReference() = VectorRunner.delivery(vectorFile("delivery.json"))
+
+    @Test fun sessionsMatchTheReference() = VectorRunner.sessions(vectorFile("sessions.json"))
+
+    /** The values of this very system must pass the formats the server applies. */
+    @Test fun theDeviceContextOfThisSystemIsKept() {
+        for ((field, value) in DeviceContext.current()) assertTrue("$field: $value", Formats.isDeviceValue(value, field))
+        assertEquals(DeviceContext.fields, DeviceContext.current().keys.toList())
+    }
 }
 
 @RunWith(AndroidJUnit4::class)
@@ -66,6 +74,8 @@ class SqliteQueueTest {
     @Test fun appliesChanges() = QueueContract.appliesChangesAndCountsEachLossOnce(queue())
 
     @Test fun limitsAndExpires() = QueueContract.limitsAndExpires(queue())
+
+    @Test fun keepsTheSession() = QueueContract.keepsTheSessionWithItsEvents(queue(10))
 
     @Test fun survivesReopening() {
         val first = queue()

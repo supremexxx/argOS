@@ -64,7 +64,7 @@ const argos = createBrowserClient({
 
 Sessions, traces, metrics, flows, network capture, sampling, remote configuration, compression, overhead measurements, packaging and a React Native adapter. Each capture writes the queue synchronously.
 
-Against the [public SDK contract](../../protocol/contracts/v1/SDK.md): a client starts when created and has no explicit start, state or `isEnabled`, and a flush continues with other queued events after a temporary failure.
+Against the [public SDK contract](../../protocol/contracts/v1/SDK.md): a client starts when created and has no explicit start, state or `isEnabled`, and a flush continues with other queued events after a temporary failure. It has no sessions, lifecycle events, screens, attributes or device context.
 
 ## Tests
 

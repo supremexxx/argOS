@@ -21,6 +21,18 @@ const policy = createPrivacyPolicy({
 
 The vocabulary forms part of the trusted configuration. Populate it from reviewed constants; learning labels from telemetry would defeat the filter. Optional attributes are limited to approved values of `phase`, `source` and `reason`. Approved breadcrumb names retain order. Free-form breadcrumb context is discarded. Both sinks receive detached data. Validation diagnostics omit input values and dynamic field names. A sink failure stops processing with a fixed error; earlier successful writes may exist. Durable acknowledgment and retry deduplication belong to the storage implementation.
 
+## Device context
+
+Device data is removed unless the catalog lists fields under `device`: any of `os_name`, `os_version` and `model`. This entry names fields rather than values, because versions and models form open sets. A listed field is kept only in its format, and is otherwise left out without refusing the event:
+
+| Field | Format |
+|---|---|
+| `os_name` | `Android`, `iOS`, `iPadOS`, `macOS`, `tvOS`, `visionOS` or `watchOS` |
+| `os_version` | One to four numbers separated by dots, the first of at most four digits and the others of at most six |
+| `model` | 1 to 64 ASCII letters, digits, spaces and `,._()+-`, starting with a letter or digit |
+
+Every other device field is removed. The model is text chosen by the manufacturer; a client that lies can put 64 such characters there, so enable it only for projects that want it.
+
 ## Native ingestion configuration
 
 The ingestion server applies the redact-everything default unless `ARGOS_PRIVACY_CATALOG` names a UTF-8 JSON file. The file maps a lowercase project UUID to the same catalog object that `createPrivacyPolicy` accepts:

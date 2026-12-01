@@ -1,9 +1,16 @@
 // The part of `protocol/schemas/v1/telemetry-envelope.schema.json` that applies
-// to a filtered error or log event. The filter has already fixed which fields
+// to a filtered event of an implemented family. The filter has already fixed which fields
 // exist; this checks their presence, types and formats.
 
 enum EventSchema {
-    private static let types: Set<String> = ["error.exception", "error.handled", "log.entry"]
+    private static let sessionStates: [String: Set<String>] = [
+        "session.start": ["started"], "session.heartbeat": ["active", "background", "resumed", "unknown"],
+        "session.end": ["ended", "crashed", "unknown"]
+    ]
+    private static let types: Set<String> = [
+        "error.exception", "error.handled", "log.entry", "session.start", "session.heartbeat", "session.end",
+        "lifecycle.foreground", "lifecycle.background", "navigation.screen"
+    ]
     private static let severities: Set<String> = ["debug", "info", "warning", "error", "fatal"]
 
     static func accepts(_ event: JSONObject) -> Bool {
@@ -20,8 +27,16 @@ enum EventSchema {
               named(event["sdk"], ["name", "version"]),
               let payload = event["payload"]?.object else { return false }
         if type == "log.entry" {
-            return event["severity"] != nil && text(payload["message"]) && text(payload["category"]) { !$0.isEmpty && $0.utf8.count <= 128 }
+            return event["severity"] != nil && text(payload["message"]) && text(payload["category"], isName)
         }
+        if let states = sessionStates[type] {
+            return event["session_id"] != nil && text(payload["state"]) { state in states.contains(where: state.isExactly) }
+                && optional(payload["end_reason"], nonEmpty)
+        }
+        if type.hasPrefix("lifecycle.") {
+            return text(payload["transition"]) { $0.isExactly(String(type.dropFirst("lifecycle.".count))) }
+        }
+        if type == "navigation.screen" { return text(payload["screen"], isName) }
         return error(payload, handled: type == "error.handled")
     }
 
@@ -44,6 +59,9 @@ enum EventSchema {
                 && ["line", "column"].allSatisfy { optional(frame[$0], isIndex) }
         }
     }
+
+    /// A logical name of at most 128 bytes.
+    private static func isName(_ value: String) -> Bool { !value.isEmpty && value.utf8.count <= 128 }
 
     private static func isIndex(_ value: JSONValue) -> Bool {
         guard case .number(let number) = value else { return false }

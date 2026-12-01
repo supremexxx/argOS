@@ -50,14 +50,30 @@ public struct ArgosConfiguration: Sendable {
     public var destination: ArgosDestination?
     /// Reports Objective-C exceptions that nothing catches.
     public var captureUncaughtExceptions: Bool
+    /// Adds the name and version of the system and the model of the device to
+    /// every event. The server keeps them only if its catalog allows it.
+    public var deviceContext: Bool
+    /// Reports when the application enters the foreground or the background, and
+    /// leaves a breadcrumb for it.
+    public var trackLifecycle: Bool
+    /// Starts a session with the foreground, and another after `sessionTimeout`
+    /// in the background. Without it, only `startSession` starts one.
+    public var automaticSessions: Bool
+    public var sessionTimeout: TimeInterval
 
     public init(application: ArgosApplication, catalog: [String: [String]] = [:], consent: Bool = false,
-                destination: ArgosDestination? = nil, captureUncaughtExceptions: Bool = false) {
+                destination: ArgosDestination? = nil, captureUncaughtExceptions: Bool = false,
+                deviceContext: Bool = false, trackLifecycle: Bool = true, automaticSessions: Bool = true,
+                sessionTimeout: TimeInterval = 30 * 60) {
         self.application = application
         self.catalog = catalog
         self.consent = consent
         self.destination = destination
         self.captureUncaughtExceptions = captureUncaughtExceptions
+        self.deviceContext = deviceContext
+        self.trackLifecycle = trackLifecycle
+        self.automaticSessions = automaticSessions
+        self.sessionTimeout = sessionTimeout
     }
 }
 
@@ -75,10 +91,17 @@ public enum ArgosConfigurationError: Error, Equatable {
     case queueInUse
     /// The system gives no directory for the queue.
     case queueUnavailable
+    /// The session timeout is not a number of seconds from one second to a year.
+    case invalidSessionTimeout
 }
 
 public enum ArgosState: String, Sendable {
     case uninitialized, initializing, running, degraded, disabled, stopped
+}
+
+/// The attribute names the protocol allows.
+public enum ArgosAttribute: String, Sendable, CaseIterable {
+    case phase, source, reason
 }
 
 public enum ArgosSeverity: String, Sendable, CaseIterable {

@@ -17,6 +17,7 @@ let argos = try ArgosClient(configuration: ArgosConfiguration(
     captureUncaughtExceptions: true))
 argos.start()
 
+argos.captureScreen("Cart")
 do { try pay() } catch { argos.captureError(error) }
 argos.captureLog(.warning, "never stored as written")
 await argos.flush()
@@ -28,6 +29,8 @@ Keep a reference to the client for as long as it should collect and deliver.
 
 - **Consent** is off unless `consent: true` is given. Without it, errors and log messages are not even read. `setConsent(false)` stops capture and deletes what is waiting, including what an earlier run left on disk.
 - **Privacy**: events are filtered before they are queued. Messages are never kept. Labels survive only when listed in `catalog`, here and in the server's [catalog](../../protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration); the application and SDK identity and the category `app` are listed automatically. Never fill the catalog from user data.
+- **Context**: `addBreadcrumb`, `captureScreen` and `setAttribute` keep listed values only. With `deviceContext`, events also carry the system, its version and the model; the server keeps them only if its catalog lists them under `device`.
+- **Sessions**: see the [contract](../../protocol/contracts/v1/SDK.md#lifecycle-and-sessions). The SDK follows the notifications of UIKit, so an application extension calls `applicationEnteredForeground` and `applicationEnteredBackground` itself. `trackLifecycle`, `automaticSessions` and `sessionTimeout` change the defaults.
 - **Errors**: `captureError` records the type (`Module.Type`, or the domain of an `NSError`, which includes `URLError`), the types of underlying errors, and the file, function and line of the call. Swift errors carry no stack.
 - **Uncaught exceptions**: with `captureUncaughtExceptions`, an Objective-C exception that nothing catches is saved while the app dies, then the previous handler runs and a later run sends the report. Its frames hold module names and offsets, which cannot be symbolicated yet. `fatalError`, forced unwraps and signals are not captured.
 - **Queue**: with a destination, a SQLite file in Application Support, one for each server, application and environment, excluded from backups, at most 10 MiB and seven days. The oldest events are dropped first and losses are counted in `status()`. If it cannot be opened, for example before the first unlock of the device, events are held in memory until a new client is created. Without a destination, the queue lives in memory.
@@ -37,7 +40,7 @@ Keep a reference to the client for as long as it should collect and deliver.
 
 ## Not implemented
 
-Breadcrumbs, sessions, traces, flows, metrics, performance and network capture, crash and hang capture, sampling, remote configuration, delivery tied to the application life cycle (nothing is sent on entering the background, and there are no background transfers), privacy manifest, measurements and packaging. The filter handles the `error` and `log` families and refuses the others.
+Traces, flows, metrics, performance and network capture, crash and hang capture, sampling, remote configuration, background transfers (on entering the background the SDK only asks the system for a moment), an installation identifier, privacy manifest, measurements and packaging. The filter handles the `error`, `log`, `session`, `lifecycle` and `navigation` families and refuses the others.
 
 Swift Package Manager expects a manifest at the root of a repository to resolve a package by URL. How this package is distributed is still open. The choices behind the queue, delivery pauses and error reports are in [ADR 0010](../../docs/adr/0010-swift-queue-and-error-reports.md).
 
@@ -50,6 +53,6 @@ Swift Package Manager expects a manifest at the root of a repository to resolve 
 From the repository root:
 
 - `npm run test:swift` runs the unit tests on an iPhone 17 simulator with the latest installed runtime; set `ARGOS_IOS_DESTINATION` to another `xcodebuild` destination. `swift test` in this directory runs them on macOS, which is not a supported platform.
-- `npm run test:ios-e2e` drives the Test Lab app against the real server on SQLite and PostgreSQL: server down, lost answer, rate limit, revoked key, untrusted certificate, uncaught exception, withdrawn consent, redirect, and reading the incidents. It launches the app about thirty times and **crashes it on purpose**, once for each database, so macOS may show crash reports. It needs Xcode, Go, OpenSSL and the PostgreSQL server tools; `ARGOS_IOS_SIMULATOR` names a device.
+- `npm run test:ios-e2e` drives the Test Lab app against the real server on SQLite and PostgreSQL: server down, lost answer, rate limit, revoked key, untrusted certificate, uncaught exception, withdrawn consent, redirect, context, sessions across the background and a crash, and reading the incidents. It launches the app about fifty times and **crashes it on purpose**, twice for each database, so macOS may show crash reports. It needs Xcode, Go, OpenSSL and the PostgreSQL server tools; `ARGOS_IOS_SIMULATOR` names a device.
 
 The unit tests read the [shared vectors](../../protocol/fixtures/v1/sdk) from the checkout, so they need a simulator or macOS rather than a device. Verified on the iOS 27.2 simulator and macOS; earlier iOS versions and physical devices are not verified.
