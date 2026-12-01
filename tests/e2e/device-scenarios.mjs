@@ -6,6 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer, request } from "node:https";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -106,6 +107,13 @@ const contextCatalog = {
   "device": ["os_name", "os_version", "model"]
 };
 
+// What a server lists to keep the requests and measures of either platform.
+const measureCatalog = {
+  "payload.route": ["/items/{item}"], "payload.failure_category": ["timeout", "dns", "connection", "tls", "cancelled", "other"],
+  "payload.metric": ["startup.cold", "frames.slow", "frames.frozen", "memory.peak", "memory.warnings", "cpu.usage"],
+  "payload.unit": ["ms", "%", "bytes", "1"]
+};
+
 export function deviceScenarios(driver) {
   let work, bin;
   before(async () => {
@@ -167,7 +175,7 @@ export function deviceScenarios(driver) {
 
     const tls = await certificates(dir);
     const catalog = join(dir, "privacy.json");
-    await writeFile(catalog, JSON.stringify({ [projectID]: { ...driver.catalog, ...contextCatalog } }));
+    await writeFile(catalog, JSON.stringify({ [projectID]: { ...driver.catalog, ...contextCatalog, ...measureCatalog } }));
 
     // The app keeps one address, as its queue belongs to it.
     const port = await freePort();
@@ -417,6 +425,75 @@ export function deviceScenarios(driver) {
       await driver.checkSystemReports(native, frozen, issuesOf);
       const ends = (await added("session.end")).filter(event => event.payload.state === "crashed").map(event => event.session_id);
       assert.deepEqual(ends.sort(), [...native, ...frozen].map(event => event.session_id).sort(), "the sessions that died");
+    });
+
+    // The dimensions of each series of a metric, once every event is processed.
+    const series = async metric => {
+      await issuesOf([]);
+      return (await query("SELECT dimensions FROM metric_series WHERE project_id=$1 AND metric=$2", [projectID, metric]))
+        .map(row => (typeof row.dimensions === "string" ? JSON.parse(row.dimensions) : row.dimensions));
+    };
+
+    await t.test("requests are recorded by route and measured by the server", async () => {
+      await direct();
+      const asked = [];
+      const target = createHttpServer((incoming, outgoing) => {
+        asked.push(incoming.url);
+        const found = incoming.url.startsWith("/items/");
+        outgoing.writeHead(found ? 200 : 404, { "content-length": 5, connection: "close" }).end("hello");
+      });
+      const targetPort = await freePort();
+      await new Promise(resolve => target.listen(targetPort, "127.0.0.1", resolve));
+      t.after(() => target.close());
+      driver.reach(targetPort);
+      const before = new Set((await stored()).map(row => row.id));
+      const result = await scenario("network", { ARGOS_KEY: currentKey, ARGOS_NETWORK: "true", ARGOS_TARGET: `http://127.0.0.1:${targetPort}` });
+      assert.deepEqual([result.pending, result.losses], [0, {}]);
+      assert.ok(asked.some(url => url.includes("synthetic-private-token")), "the request carried its secret");
+      const added = (await stored()).filter(row => !before.has(row.id));
+      assert.ok(added.every(row => !/private-(token|account)/.test(row.text) && !row.text.includes("127.0.0.1")), "no address");
+      const requests = added.map(row => row.event).filter(event => event.event_type.startsWith("network."))
+        .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+      assert.deepEqual(requests.map(event => [event.event_type, event.payload.method, event.payload.route, event.payload.status_code, event.payload.failure_category]), [
+        ["network.request", "GET", "/items/{item}", 200, undefined],
+        ["network.request", "GET", "/[redacted]", 404, undefined],
+        ["network.failure", "GET", "/items/{item}", undefined, "connection"]
+      ]);
+      assert.equal(requests[0].payload.response_bytes, 5);
+      assert.ok(requests.every(event => event.payload.duration_ms >= 0));
+      const outcomes = (await series("network.duration")).map(row => row.route + " " + row.outcome).sort();
+      assert.deepEqual(outcomes, ["/[redacted] 4xx", "/items/{item} 2xx", "/items/{item} failure"]);
+    });
+
+    await t.test("the start and a period in front are measured", async () => {
+      await direct();
+      const before = new Set((await stored()).map(row => row.id));
+      const measured = { ARGOS_KEY: currentKey, ARGOS_PERFORMANCE: "true" };
+      const restore = driver.draw();
+      try {
+        const running = driver.launch(settings("performance", measured));
+        await running.result;
+        driver.background();
+        await delay(3000);
+        await running.kill();
+      } finally {
+        restore();
+      }
+      assert.equal((await scenario("deliver", measured)).pending, 0);
+      const added = (await stored()).filter(row => !before.has(row.id)).map(row => row.event).filter(event => event.event_type.startsWith("performance."));
+      // Later runs of the application measure their own short periods.
+      const first = metric => added.filter(event => event.payload.metric === metric).sort((a, b) => a.timestamp.localeCompare(b.timestamp))[0]?.payload;
+      for (const [metric, expected] of Object.entries(driver.measures())) {
+        const payload = first(metric);
+        assert.ok(payload, metric + " in " + added.map(event => event.payload.metric));
+        assert.deepEqual([payload.unit, payload.method, payload.coverage], [expected.unit, expected.method, 1], metric);
+        assert.ok(payload.value >= expected.least && payload.value <= expected.most, `${metric} is ${payload.value}`);
+        assert.ok(payload.period_ms > 0);
+      }
+      for (const type of new Set(added.map(event => event.event_type))) {
+        const names = (await series(type)).map(row => row.metric);
+        assert.ok(added.filter(event => event.event_type === type).every(event => names.includes(event.payload.metric)), "the aggregates of " + type);
+      }
     });
 
     await t.test("the processed errors are read as incidents", async () => {

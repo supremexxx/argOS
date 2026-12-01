@@ -1,5 +1,23 @@
 package test.argos.sdk
 
+/** What a full queue gives up first, from the least important. */
+internal enum class Importance {
+    /** Measures of the network and of performance. */
+    MEASURE,
+    ORDINARY,
+
+    /** Crashes, hangs and errors. */
+    REPORT;
+
+    companion object {
+        fun of(eventType: String): Importance = when (eventType.substringBefore('.')) {
+            "crash", "error" -> REPORT
+            "network", "performance" -> MEASURE
+            else -> ORDINARY
+        }
+    }
+}
+
 /** One filtered event waiting for delivery. [queuedAt] starts its retention. */
 internal data class PendingEvent(
     val id: String,
@@ -7,9 +25,10 @@ internal data class PendingEvent(
     val queuedAt: Long,
     val attempt: Int = 0,
     val nextAt: Long = queuedAt,
+    val importance: Importance = Importance.ORDINARY,
 ) {
     override fun equals(other: Any?): Boolean = other is PendingEvent && id == other.id && body.contentEquals(other.body) &&
-        queuedAt == other.queuedAt && attempt == other.attempt && nextAt == other.nextAt
+        queuedAt == other.queuedAt && attempt == other.attempt && nextAt == other.nextAt && importance == other.importance
 
     override fun hashCode(): Int = id.hashCode()
 }
@@ -20,6 +39,9 @@ internal sealed class QueueChange {
 
     /** A null attempt keeps the current one. */
     data class Postpone(val id: String, val until: Long, val attempt: Int? = null) : QueueChange()
+
+    /** Counts events that never reached the queue. */
+    data class Lose(val code: String, val count: Int) : QueueChange()
 }
 
 /** What a commit does to the stored session. */
@@ -42,7 +64,9 @@ internal interface EventQueue {
 
     /**
      * Adds the events, updates the session and writes the notes, all or nothing.
-     * False when an event cannot be held and was counted as lost.
+     * A full queue drops events of the least importance first, the oldest among
+     * them, and never one more important than the new event. False when an event
+     * cannot be held and was counted as lost.
      */
     fun commit(events: List<PendingEvent>, session: SessionUpdate, notes: Map<String, String> = emptyMap()): Boolean
 
@@ -114,10 +138,21 @@ internal class MemoryEventQueue(private val maximumBytes: Int = EventQueue.DEFAU
             lose("oversize")
             return false
         }
-        // The oldest events make room for new ones.
-        while (bytes + event.body.size > maximumBytes) {
-            bytes -= events.removeAt(0).body.size
-            lose("queue_full")
+        var needed = bytes + event.body.size - maximumBytes
+        if (needed > 0) {
+            // Nothing is dropped when dropping all that may go would not do.
+            if (events.filter { it.importance <= event.importance }.sumOf { it.body.size } < needed) {
+                lose("queue_full")
+                return false
+            }
+            while (needed > 0) {
+                // The first of the least importance, as events are in order of arrival.
+                val index = events.indices.minByOrNull { events[it].importance } ?: break
+                val size = events.removeAt(index).body.size
+                bytes -= size
+                needed -= size
+                lose("queue_full")
+            }
         }
         events.add(event)
         bytes += event.body.size
@@ -147,6 +182,7 @@ internal class MemoryEventQueue(private val maximumBytes: Int = EventQueue.DEFAU
                     val event = events[index]
                     events[index] = event.copy(nextAt = change.until, attempt = change.attempt ?: event.attempt)
                 }
+                is QueueChange.Lose -> lose(change.code, change.count)
             }
         }
     }

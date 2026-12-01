@@ -60,7 +60,8 @@ deviceScenarios({
     "application.id": ["argos.testlab"], "application.platform": ["ios"], "sdk.name": ["argos.swift"],
     "payload.type": ["ArgosTestLab.CheckoutError", "TestLabException"],
     "payload.frames[].file": ["ArgosTestLab/Lab.swift"], "payload.frames[].function": ["checkout()"], "payload.frames[].module": ["ArgosTestLab"],
-    "payload.category": ["checkout", "hang"], "payload.source": ["watchdog"]
+    "payload.category": ["checkout", "hang"], "payload.source": ["watchdog"],
+    "payload.method": ["process_to_first_frame", "display_link", "phys_footprint", "memory_warnings", "process_time"]
   },
   async prepare(work) {
     device = simulator();
@@ -101,6 +102,20 @@ deviceScenarios({
   checkHandled(payload) {
     assert.equal(payload.type, "ArgosTestLab.CheckoutError");
     assert.deepEqual([payload.frames[0].file, payload.frames[0].function], ["ArgosTestLab/Lab.swift", "checkout()"]);
+  },
+  // A simulator draws as a device does.
+  draw: () => () => {},
+  // What each measure must be after a few seconds with one frozen frame.
+  measures() {
+    const share = method => ({ unit: "%", method, least: 0, most: 100 });
+    return {
+      "startup.cold": { unit: "ms", method: "process_to_first_frame", least: 1, most: 60000 },
+      "frames.slow": { ...share("display_link"), least: 0.01 },
+      "frames.frozen": { ...share("display_link"), least: 0.01 },
+      "memory.peak": { unit: "bytes", method: "phys_footprint", least: 1e6, most: 4e9 },
+      "memory.warnings": { unit: "1", method: "memory_warnings", least: 0, most: 100 },
+      "cpu.usage": { unit: "%", method: "process_time", least: 0, most: 2000 }
+    };
   },
   // Without a stack, nothing tells two blocks apart: each is its own incident.
   async checkHangs(events, issuesOf) {

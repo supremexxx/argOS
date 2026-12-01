@@ -66,12 +66,23 @@ public struct ArgosConfiguration: Sendable {
     /// answer for `hangThreshold`.
     public var detectHangs: Bool
     public var hangThreshold: TimeInterval
+    /// Records the requests given to `startRequest`, `captureRequest` or
+    /// `ArgosNetworkDelegate`, under the route templates listed in the catalog
+    /// under `payload.route`.
+    public var captureNetwork: Bool
+    /// How many requests are recorded in a minute; the others are counted as
+    /// lost.
+    public var networkEventsPerMinute: Int
+    /// Reports the cold start, and for each period in the foreground the slow and
+    /// frozen frames, the memory and the processor use.
+    public var capturePerformance: Bool
 
     public init(application: ArgosApplication, catalog: [String: [String]] = [:], consent: Bool = false,
                 destination: ArgosDestination? = nil, captureUncaughtExceptions: Bool = false,
                 deviceContext: Bool = false, trackLifecycle: Bool = true, automaticSessions: Bool = true,
                 sessionTimeout: TimeInterval = 30 * 60, captureSystemDiagnostics: Bool = false,
-                detectHangs: Bool = false, hangThreshold: TimeInterval = 5) {
+                detectHangs: Bool = false, hangThreshold: TimeInterval = 5, captureNetwork: Bool = false,
+                networkEventsPerMinute: Int = 600, capturePerformance: Bool = false) {
         self.application = application
         self.catalog = catalog
         self.consent = consent
@@ -84,6 +95,9 @@ public struct ArgosConfiguration: Sendable {
         self.captureSystemDiagnostics = captureSystemDiagnostics
         self.detectHangs = detectHangs
         self.hangThreshold = hangThreshold
+        self.captureNetwork = captureNetwork
+        self.networkEventsPerMinute = networkEventsPerMinute
+        self.capturePerformance = capturePerformance
     }
 }
 
@@ -105,6 +119,8 @@ public enum ArgosConfigurationError: Error, Equatable {
     case invalidSessionTimeout
     /// The hang threshold is not from a quarter of a second to ten minutes.
     case invalidHangThreshold
+    /// The network limit is not from one to six thousand a minute.
+    case invalidNetworkLimit
 }
 
 public enum ArgosState: String, Sendable {

@@ -90,6 +90,56 @@ enum QueueKind: String, CaseIterable, Sendable {
     }
 
     @Test(arguments: QueueKind.allCases)
+    func makesRoomAtTheExpenseOfTheLeastImportant(kind: QueueKind) throws {
+        let scratch = Scratch()
+        // The queue holds two events of four bytes.
+        let queue = try kind.make(scratch, maximumBytes: 10)
+        func add(_ number: Int, _ importance: Importance, bytes: Int = 4) throws -> Bool {
+            let event = queued(number, bytes: bytes)
+            return try queue.append(PendingEvent(id: event.id, body: event.body, queuedAt: event.queuedAt, importance: importance))
+        }
+        func held() throws -> [String] { try queue.due(at: 1_000, limit: 10).map(\.id) }
+        #expect(try add(1, .report))
+        #expect(try add(2, .measure))
+        #expect(try add(3, .ordinary))
+        #expect(try held() == [queued(1).id, queued(3).id])
+        // A measure gives way to everything else.
+        #expect(try !add(4, .measure))
+        #expect(try add(5, .report))
+        #expect(try held() == [queued(1).id, queued(5).id])
+        #expect(try add(6, .report))
+        #expect(try held() == [queued(5).id, queued(6).id])
+        #expect(try queue.due(at: 1_000, limit: 1).first?.importance == .report)
+        #expect(queue.losses == ["queue_full": 4])
+        // Nothing goes when everything that may would not make enough room.
+        try queue.purge()
+        try queue.open()
+        #expect(try add(7, .measure))
+        #expect(try add(8, .report))
+        #expect(try !add(9, .measure, bytes: 8))
+        #expect(try held() == [queued(7).id, queued(8).id])
+        #expect(queue.losses == ["queue_full": 5])
+    }
+
+    @Test(arguments: QueueKind.allCases)
+    func makesRoomForALargeEventAtTheExpenseOfMany(kind: QueueKind) throws {
+        let scratch = Scratch()
+        let queue = try kind.make(scratch, maximumBytes: 800)
+        for number in 1...200 {
+            let event = queued(number)
+            _ = try queue.append(PendingEvent(id: event.id, body: event.body, queuedAt: 1_000,
+                                              importance: number.isMultiple(of: 100) ? .report : .measure))
+        }
+        let large = queued(201, bytes: 600)
+        #expect(try queue.append(PendingEvent(id: large.id, body: large.body, queuedAt: 1_000, importance: .report)))
+        // The 150 oldest measures went, and neither report.
+        let held = try queue.due(at: 1_000, limit: 300).map(\.id)
+        #expect(held == ([100] + Array(152...201)).map { queued($0).id })
+        #expect(queue.pending == 51)
+        #expect(queue.losses == ["queue_full": 150])
+    }
+
+    @Test(arguments: QueueKind.allCases)
     func keepsNotesUntilAPurge(kind: QueueKind) throws {
         let scratch = Scratch()
         let queue = try kind.make(scratch)
@@ -125,6 +175,29 @@ enum QueueKind: String, CaseIterable, Sendable {
     private func disk(_ scratch: Scratch) -> Data {
         let files = (try? FileManager.default.contentsOfDirectory(at: scratch.url, includingPropertiesForKeys: nil)) ?? []
         return files.reduce(into: Data()) { $0.append((try? Data(contentsOf: $1)) ?? Data()) }
+    }
+
+    @Test func aQueueOfAnEarlierVersionIsRead() throws {
+        let scratch = Scratch()
+        try FileManager.default.createDirectory(at: scratch.url, withIntermediateDirectories: true)
+        var handle: OpaquePointer?
+        #expect(sqlite3_open(database(scratch).path, &handle) == SQLITE_OK)
+        let statements = """
+            CREATE TABLE events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, body BLOB NOT NULL,
+                bytes INTEGER NOT NULL, queued_at INTEGER NOT NULL, attempt INTEGER NOT NULL, next_at INTEGER NOT NULL);
+            INSERT INTO events (id, body, bytes, queued_at, attempt, next_at) VALUES ('\(queued(1).id)', x'31', 1, 5, 0, 5);
+            INSERT INTO events (id, body, bytes, queued_at, attempt, next_at)
+                VALUES ('\(queued(3).id)', CAST('{"event_type":"crash.native"}' AS BLOB), 29, 5, 0, 5);
+            INSERT INTO events (id, body, bytes, queued_at, attempt, next_at)
+                VALUES ('\(queued(4).id)', CAST('{"event_type":"error.handled"}' AS BLOB), 30, 5, 0, 5);
+            """
+        #expect(sqlite3_exec(handle, statements, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(handle)
+        let queue = SQLiteEventQueue(directory: scratch.url)
+        try queue.open()
+        #expect(try queue.due(at: 10, limit: 10).map(\.importance) == [.ordinary, .report, .report])
+        #expect(try queue.append(queued(2)))
+        #expect(queue.pending == 4)
     }
 
     @Test func survivesReopening() throws {

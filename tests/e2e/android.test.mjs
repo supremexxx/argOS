@@ -81,7 +81,8 @@ deviceScenarios({
     "payload.category": ["checkout", "hang", "native", "anr"], "payload.source": ["watchdog", "exit_info"],
     "payload.threads[].id": ["main", "faulting"], "payload.threads[].frames[].module": [bundle + ".Lab", "libc.so"],
     "payload.threads[].frames[].function": ["block"], "payload.threads[].frames[].file": ["Lab.kt"],
-    "payload.modules[].name": ["libc.so"], "build_ids": ["hex"]
+    "payload.modules[].name": ["libc.so"], "build_ids": ["hex"],
+    "payload.method": ["process_to_first_frame", "frame_metrics", "resident_set", "trim_memory", "process_time"]
   },
   async prepare() {
     serial = emulator();
@@ -115,6 +116,27 @@ deviceScenarios({
     // The system may still show its dialog for the dead process.
     kill();
     return report;
+  },
+  // Test images (ATD) draw nothing unless asked; an app reads this when it starts.
+  draw() {
+    const previous = adb("shell", "getprop", "debug.hwui.drawing_enabled").trim();
+    adb("shell", "setprop", "debug.hwui.drawing_enabled", "1");
+    return () => adb("shell", "setprop", "debug.hwui.drawing_enabled", quoted(previous));
+  },
+  // What each measure must be after a few seconds with one frozen frame.
+  // Starts and frames are measured from Android 7, warnings before Android 14.
+  measures() {
+    const version = Number(adb("shell", "getprop", "ro.build.version.sdk").trim());
+    const frames = { unit: "%", method: "frame_metrics", least: 0.01, most: 100 };
+    return {
+      ...(version >= 24 ? {
+        "startup.cold": { unit: "ms", method: "process_to_first_frame", least: 1, most: 60000 },
+        "frames.slow": frames, "frames.frozen": frames
+      } : {}),
+      "memory.peak": { unit: "bytes", method: "resident_set", least: 1e6, most: 4e9 },
+      ...(version < 34 ? { "memory.warnings": { unit: "1", method: "trim_memory", least: 0, most: 100 } } : {}),
+      "cpu.usage": { unit: "%", method: "process_time", least: 0, most: 2000 }
+    };
   },
   // Android records why a process died from version 11.
   diagnoses() { return Number(adb("shell", "getprop", "ro.build.version.sdk").trim()) >= 30; },

@@ -71,8 +71,10 @@ any state --shutdown--> stopped
 | session timeout | Thirty minutes in the background; from one second to a year |
 | system diagnostics, hang detection | Default to false |
 | hang threshold | Five seconds; from a quarter of a second to ten minutes |
+| network capture, performance measures | Default to false |
+| network events a minute | 600; from 1 to 6,000 |
 
-The application fields, the SDK name and version, the default log category `app`, the session end reasons and, with lifecycle tracking, the breadcrumbs `app.foreground` and `app.background` are build constants: the SDK lists them in its catalog itself. With system diagnostics or hang detection, so are the [crash categories, sources and thread names](#crashes-and-hangs) it writes, and it allows build identifiers. The server filters again with its own catalog, so a value must be listed on both sides. An invalid configuration is reported when the client is created.
+The application fields, the SDK name and version, the default log category `app`, the session end reasons and, with lifecycle tracking, the breadcrumbs `app.foreground` and `app.background` are build constants: the SDK lists them in its catalog itself. With system diagnostics or hang detection, so are the [crash categories, sources and thread names](#crashes-and-hangs) it writes, and it allows build identifiers. With network capture, so are the failure categories, and with performance measures the metric names, units and methods it writes. The server filters again with its own catalog, so a value must be listed on both sides. An invalid configuration is reported when the client is created.
 
 ## Events
 
@@ -127,6 +129,32 @@ A system diagnostic and an estimate made by the SDK are never presented as the s
 - Nothing the system gathered from before collection began is reported, and each report is queued once.
 - A watchdog reports one hang for each period without an answer, while the application is in the foreground and no debugger is attached. It must see every period of six fifths of the threshold.
 
+## Network
+
+Requests are recorded only when the integration asks, from what it hands to the SDK or from a delegate it installs. An SDK intercepts nothing globally.
+
+- A request is a method, a route, a duration from a monotonic clock, a status or a failure category, and the body sizes when known. A response, whatever its status, is `network.request`; the lack of a usable one is `network.failure` with `timeout`, `dns`, `connection`, `tls`, `cancelled` or `other`, named from the kind of error, never from its message.
+- The route is a template the integration lists under `payload.route`, such as `/items/{item}`. [`routes.mjs`](routes.mjs) matches it to the percent-encoded path, without query or fragment: a `{name}` segment stands for one segment that is not empty, fixed text wins over it at the first difference, and nothing else is rewritten. A path that matches no template is `/[redacted]`. Addresses, hosts, queries, credentials, headers and bodies are never stored.
+- Requests that deliver to the SDK's own server are ignored.
+- A request that began before collection did, or under a consent withdrawn since, is not recorded.
+- Beyond the limit of a minute, requests are counted as lost under `rate_limited`. Nothing is sampled, so that the counts of the server stay exact below that limit.
+
+## Performance
+
+Measured only when asked, while the application is in the foreground and collection is on.
+
+| Type | Metric | Unit |
+|---|---|---|
+| `performance.startup` | `startup.cold`, from the creation of the process to its first frame | `ms` |
+| `performance.render` | `frames.slow`, `frames.frozen` (beyond 700 ms), as shares of the frames observed | `%` |
+| `performance.memory` | `memory.peak` of the samples taken; `memory.warnings` of the system | `bytes`, `1` |
+| `performance.cpu` | `cpu.usage`, processor time over elapsed time, of one core | `%` |
+
+- The cold start is reported once for a process, and not for one the system started in the background or in advance, one that took more than a minute, or one that was not observed up to its first frame, as when consent comes later.
+- The other measures sum up one period in the foreground, sent when it ends. A period under a second is dropped, and one cut short by the death of the process is lost.
+- `method` says how a value was obtained. Values of different methods are not comparable, and a measure a system cannot make is absent rather than zero.
+- `coverage` is 1: the period given is the one observed.
+
 ## Local queue and delivery
 
 | Limit | Default |
@@ -137,7 +165,7 @@ A system diagnostic and an estimate made by the SDK are never presented as the s
 | Request timeout, flush interval | 15 s, 30 s |
 | Acknowledgment body read | 64 KiB |
 
-When the queue is full the oldest events are dropped first, and every loss is counted by reason (`queue_full`, `oversize`, `retention_expired`, and the codes of [ACK.md](ACK.md)). Retries, splitting, key suspension and removal follow [ACK.md](ACK.md). A persistent queue belongs to one destination, so that its events never reach another one. After a network failure, a 429 or a 5xx answer, an SDK should end the flush; after 429 or 503 it should send nothing before the scheduled retry. Redirects are never followed with the collection key. Certificates are validated; a private certificate authority is accepted only when the integration supplies it explicitly. The SDK excludes its own requests from network capture.
+When the queue is full, network and performance events are dropped first, then every other event but crashes and errors, and those last; the oldest go first within each of the three. A new event never displaces a more important one, and nothing is dropped when that would not make enough room. Every loss is counted by reason (`queue_full`, `oversize`, `retention_expired`, `rate_limited`, and the codes of [ACK.md](ACK.md)). Retries, splitting, key suspension and removal follow [ACK.md](ACK.md). A persistent queue belongs to one destination, so that its events never reach another one. After a network failure, a 429 or a 5xx answer, an SDK should end the flush; after 429 or 503 it should send nothing before the scheduled retry. Redirects are never followed with the collection key. Certificates are validated; a private certificate authority is accepted only when the integration supplies it explicitly. The SDK excludes its own requests from network capture.
 
 ## Status
 
@@ -152,6 +180,7 @@ Language-neutral vectors live in [`protocol/fixtures/v1/sdk`](../../fixtures/v1/
 | `privacy.json` | `catalog`, `event` | The filtered event equal to `expected` as JSON, or a refusal when `expected` is null |
 | `delivery.json` | `snapshot`, `response`, `attempt`, `now`, `random` | The decisions and batches of `expected`, or the named `error` |
 | `sessions.json` | `automatic`, `timeoutMs`, `steps` of one `input` each | The `events` and `state` of every step, from an empty state |
+| `routes.json` | `templates`, `path` | The `route`, whatever the order of the templates |
 
 - Object key order and whitespace are not compared. Strings are compared code point by code point, without Unicode normalization.
 - `response` is null for a network failure or timeout. Its `body` is UTF-8 text, followed by `pad` spaces when that field is present.

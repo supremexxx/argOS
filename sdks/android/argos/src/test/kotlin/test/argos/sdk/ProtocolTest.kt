@@ -20,6 +20,8 @@ class VectorTest {
     @Test fun deliveryMatchesTheReference() = VectorRunner.delivery(vectorFile("delivery.json"))
 
     @Test fun sessionsMatchTheReference() = VectorRunner.sessions(vectorFile("sessions.json"))
+
+    @Test fun routesMatchTheReference() = VectorRunner.routes(vectorFile("routes.json"))
 }
 
 class PrivacyLimitTest {
@@ -152,4 +154,8 @@ class MemoryQueueTest {
     @Test fun keepsTheSession() = QueueContract.keepsTheSessionWithItsEvents(MemoryEventQueue(10))
 
     @Test fun keepsNotes() = QueueContract.keepsNotesUntilAPurge(MemoryEventQueue())
+
+    @Test fun givesUpTheLeastImportant() = QueueContract.makesRoomAtTheExpenseOfTheLeastImportant(MemoryEventQueue(10))
+
+    @Test fun givesUpMany() = QueueContract.makesRoomForALargeEventAtTheExpenseOfMany(MemoryEventQueue(800))
 }

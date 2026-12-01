@@ -9,8 +9,9 @@ enum EventSchema {
     ]
     private static let types = crashes.union([
         "error.exception", "error.handled", "log.entry", "session.start", "session.heartbeat", "session.end",
-        "lifecycle.foreground", "lifecycle.background", "navigation.screen"
-    ])
+        "lifecycle.foreground", "lifecycle.background", "navigation.screen", "network.request", "network.failure"
+    ] + measures)
+    private static let measures = ["startup", "render", "memory", "cpu"].map { "performance." + $0 }
     private static let crashes: Set<String> = [
         "crash.fatal", "crash.native", "crash.anr", "crash.hang", "crash.termination"
     ]
@@ -42,7 +43,32 @@ enum EventSchema {
         }
         if type == "navigation.screen" { return text(payload["screen"], isName) }
         if crashes.contains(where: type.isExactly) { return crash(payload) }
+        if type.hasPrefix("network.") { return network(payload, answered: type == "network.request") }
+        if type.hasPrefix("performance.") { return measure(payload) }
         return error(payload, handled: type == "error.handled")
+    }
+
+    private static func network(_ payload: JSONObject, answered: Bool) -> Bool {
+        let required = answered ? "status_code" : "failure_category"
+        return payload[required] != nil
+            && text(payload["method"]) { !$0.isEmpty && $0.utf8.allSatisfy { (0x41...0x5A).contains($0) } }
+            && text(payload["route"], Routes.isRoute)
+            && number(payload["duration_ms"]) { $0 >= 0 }
+            && optional(payload["status_code"], { number($0) { $0 >= 100 && $0 <= 599 && $0 == $0.rounded() } })
+            && optional(payload["failure_category"], { nonEmpty($0) })
+            && optional(payload["request_bytes"], isIndex)
+            && optional(payload["response_bytes"], isIndex)
+    }
+
+    private static func measure(_ payload: JSONObject) -> Bool {
+        text(payload["metric"], isName) && number(payload["value"]) && nonEmpty(payload["unit"]) && nonEmpty(payload["method"])
+            && number(payload["period_ms"]) { $0 >= 0 }
+            && number(payload["coverage"]) { $0 >= 0 && $0 <= 1 }
+    }
+
+    private static func number(_ value: JSONValue?, _ check: (Double) -> Bool = { _ in true }) -> Bool {
+        guard case .number(let number)? = value else { return false }
+        return check(number)
     }
 
     private static func crash(_ payload: JSONObject) -> Bool {

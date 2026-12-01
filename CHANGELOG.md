@@ -19,6 +19,8 @@ No version has been released.
 - Opt-in device context (system, version, model) in the privacy contract and ingestion filter.
 - Opt-in system diagnostics and hang detection in the Swift and Android SDKs: MetricKit, Android exit reasons and main-thread watchdogs.
 - Crash grouping by module build and offset when no name is known, and opt-in build identifiers in the privacy contract.
+- Opt-in network capture by route template and performance measures in the Swift and Android SDKs, with shared route vectors.
+- SDK queues drop measures before other events, and crashes and errors last.
 - Draft dashboard for sign-in, incidents and triage.
 - Project roles, request limits, session replacement at sign-in, further organizations.
 - Credential rotation with overlap, secrets from files, MFA re-encryption, audit reading, project export and deletion.

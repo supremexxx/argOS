@@ -13,7 +13,9 @@ internal object EventSchema {
     private val crashes = setOf("crash.fatal", "crash.native", "crash.anr", "crash.hang", "crash.termination")
     private val confidences = setOf("low", "medium", "high")
     private val types = setOf("error.exception", "error.handled", "log.entry", "navigation.screen") +
-        sessionStates.keys + setOf("lifecycle.foreground", "lifecycle.background") + crashes
+        sessionStates.keys + setOf("lifecycle.foreground", "lifecycle.background") + crashes +
+        setOf("network.request", "network.failure") + listOf("startup", "render", "memory", "cpu").map { "performance.$it" }
+    private val method = Regex("[A-Z]+")
     private val severities = setOf("debug", "info", "warning", "error", "fatal")
     private val locations = listOf("function", "file", "module", "address", "raw")
 
@@ -42,8 +44,28 @@ internal object EventSchema {
         if (type.startsWith("lifecycle.")) return payload["transition"] == type.removePrefix("lifecycle.")
         if (type == "navigation.screen") return text(payload["screen"], ::isName)
         if (type in crashes) return crash(payload)
+        if (type.startsWith("network.")) return network(payload, type == "network.request")
+        if (type.startsWith("performance.")) return measure(payload)
         return error(payload, type == "error.handled")
     }
+
+    private fun network(payload: Map<*, *>, answered: Boolean): Boolean =
+        payload.containsKey(if (answered) "status_code" else "failure_category") &&
+            text(payload["method"], method::matches) &&
+            text(payload["route"], Routes::isRoute) &&
+            number(payload["duration_ms"]) { it >= 0 } &&
+            optional(payload, "status_code") { value -> number(value) { it >= 100 && it <= 599 && it == Math.rint(it) } } &&
+            optional(payload, "failure_category", ::nonEmpty) &&
+            optional(payload, "request_bytes", ::isIndex) &&
+            optional(payload, "response_bytes", ::isIndex)
+
+    private fun measure(payload: Map<*, *>): Boolean =
+        text(payload["metric"], ::isName) && number(payload["value"]) && nonEmpty(payload["unit"]) &&
+            nonEmpty(payload["method"]) && number(payload["period_ms"]) { it >= 0 } &&
+            number(payload["coverage"]) { it >= 0 && it <= 1 }
+
+    private fun number(value: Any?, check: (Double) -> Boolean = { true }): Boolean =
+        value is Number && check(value.toDouble())
 
     private fun crash(payload: Map<*, *>): Boolean =
         nonEmpty(payload["category"]) && nonEmpty(payload["source"]) && payload["confidence"] in confidences &&

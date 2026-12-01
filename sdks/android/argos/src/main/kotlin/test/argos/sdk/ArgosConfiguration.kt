@@ -69,6 +69,19 @@ public data class ArgosConfiguration(
      */
     val detectHangs: Boolean = false,
     val hangThresholdMilliseconds: Long = 5000,
+    /**
+     * Records the requests given to `startRequest` or `captureRequest`, under the
+     * route templates listed in the catalog under `payload.route`.
+     */
+    val captureNetwork: Boolean = false,
+    /** How many requests are recorded in a minute; the others are counted as lost. */
+    val networkEventsPerMinute: Int = 600,
+    /**
+     * Reports the cold start, and for each period in the foreground the slow and
+     * frozen frames, the memory and the processor use. Starts and frames are
+     * measured from Android 7.
+     */
+    val capturePerformance: Boolean = false,
 )
 
 /** The attribute names the protocol allows. */
@@ -101,5 +114,8 @@ public class ArgosConfigurationException(
 
         /** The hang threshold is not from a quarter of a second to ten minutes. */
         INVALID_HANG_THRESHOLD,
+
+        /** The network limit is not from one to six thousand a minute. */
+        INVALID_NETWORK_LIMIT,
     }
 }
