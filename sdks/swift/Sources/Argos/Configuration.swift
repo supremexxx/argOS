@@ -1,3 +1,5 @@
+import Foundation
+
 /// Static metadata of the application build. The values pass the privacy filter
 /// as written, so use build constants only.
 public struct ArgosApplication: Sendable, Equatable {
@@ -20,6 +22,23 @@ public struct ArgosApplication: Sendable, Equatable {
     }
 }
 
+/// Where events are delivered.
+public struct ArgosDestination: Sendable {
+    /// An HTTPS URL of the ingestion server. Its path is ignored.
+    public var endpoint: URL
+    /// A collection key of the project, which can only send events.
+    public var collectionKey: String
+    /// DER certificates of a private authority. When any is given, only these
+    /// authorities are trusted for the endpoint.
+    public var trustedCertificates: [Data]
+
+    public init(endpoint: URL, collectionKey: String, trustedCertificates: [Data] = []) {
+        self.endpoint = endpoint
+        self.collectionKey = collectionKey
+        self.trustedCertificates = trustedCertificates
+    }
+}
+
 public struct ArgosConfiguration: Sendable {
     public var application: ArgosApplication
     /// Labels allowed through the privacy filter, by field path. At most 100
@@ -27,11 +46,18 @@ public struct ArgosConfiguration: Sendable {
     public var catalog: [String: [String]]
     /// Collection stays off until this is true or `setConsent(true)` is called.
     public var consent: Bool
+    /// Without a destination, events stay in memory and nothing is sent.
+    public var destination: ArgosDestination?
+    /// Reports Objective-C exceptions that nothing catches.
+    public var captureUncaughtExceptions: Bool
 
-    public init(application: ArgosApplication, catalog: [String: [String]] = [:], consent: Bool = false) {
+    public init(application: ArgosApplication, catalog: [String: [String]] = [:], consent: Bool = false,
+                destination: ArgosDestination? = nil, captureUncaughtExceptions: Bool = false) {
         self.application = application
         self.catalog = catalog
         self.consent = consent
+        self.destination = destination
+        self.captureUncaughtExceptions = captureUncaughtExceptions
     }
 }
 
@@ -40,6 +66,15 @@ public enum ArgosConfigurationError: Error, Equatable {
     case invalidApplicationField(String)
     /// A catalog path lists more than 100 values or a value over 128 UTF-8 bytes.
     case invalidCatalog(path: String)
+    /// The endpoint is not an HTTPS URL with a host and without credentials.
+    case invalidEndpoint
+    case invalidCollectionKey
+    /// A trusted certificate is not valid DER.
+    case invalidCertificate
+    /// Another client of this process already uses the queue of this destination.
+    case queueInUse
+    /// The system gives no directory for the queue.
+    case queueUnavailable
 }
 
 public enum ArgosState: String, Sendable {
@@ -58,4 +93,6 @@ public struct ArgosStatus: Sendable, Equatable {
     /// Lost events by reason.
     public let losses: [String: Int]
     public let storageFailures: Int
+    /// The server refused the collection key; sending resumes with a new client.
+    public let suspended: Bool
 }

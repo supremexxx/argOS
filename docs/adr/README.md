@@ -13,3 +13,4 @@ The design baseline v2.0.1 proposes ADR-001 to ADR-074. The files here record de
 | [0007](0007-server-configuration-and-aggregates.md) | Single server, configuration, normalization, aggregates and metrics | accepted (delegated) |
 | [0008](0008-administration-api.md) | Administration through the management API | accepted (delegated) |
 | [0009](0009-sdk-order-and-conformance.md) | SDK order, minimum versions and shared conformance | accepted (owner) |
+| [0010](0010-swift-queue-and-error-reports.md) | Swift queue, delivery pauses and error reports | accepted (owner) |

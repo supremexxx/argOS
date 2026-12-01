@@ -1,0 +1,110 @@
+import Argos
+import Foundation
+
+/// A synthetic error of the Test Lab.
+struct CheckoutError: Error {
+    let note = "synthetic private message"
+}
+
+/// The client under test, configured by the launch environment. Test Lab code
+/// provokes failures and must never ship in a user build.
+final class Lab: Sendable {
+    static let privateText = "synthetic private message"
+
+    let client: ArgosClient?
+    let problem: String?
+
+    init(environment: [String: String]) {
+        var destination: ArgosDestination?
+        if let endpoint = environment["ARGOS_ENDPOINT"].flatMap(URL.init(string:)), let key = environment["ARGOS_KEY"] {
+            let authority = environment["ARGOS_CA"].flatMap { $0.isEmpty ? nil : Data(base64Encoded: $0) }
+            destination = ArgosDestination(endpoint: endpoint, collectionKey: key, trustedCertificates: authority.map { [$0] } ?? [])
+        }
+        let configuration = ArgosConfiguration(
+            application: ArgosApplication(id: "argos.testlab", release: "1.0", build: "1", environment: "test"),
+            catalog: [
+                "payload.type": ["ArgosTestLab.CheckoutError", "TestLabException"],
+                "payload.frames[].file": ["ArgosTestLab/Lab.swift"],
+                "payload.frames[].function": ["checkout()"],
+                "payload.frames[].module": ["ArgosTestLab"],
+                "payload.category": ["checkout"]
+            ],
+            consent: environment["ARGOS_CONSENT"] != "false",
+            destination: destination,
+            captureUncaughtExceptions: true)
+        do {
+            let client = try ArgosClient(configuration: configuration)
+            client.start()
+            self.client = client
+            problem = nil
+        } catch {
+            client = nil
+            problem = String(describing: error)
+        }
+    }
+
+    func checkout() {
+        do {
+            throw CheckoutError()
+        } catch {
+            client?.captureError(error)
+        }
+    }
+
+    func log() {
+        client?.captureLog(.warning, Self.privateText, category: "checkout")
+    }
+
+    /// Ends the process with an exception nothing catches.
+    func raise() {
+        DispatchQueue.main.async {
+            NSException(name: NSExceptionName("TestLabException"), reason: Self.privateText, userInfo: nil).raise()
+        }
+    }
+
+    func summary() -> String {
+        guard let client else { return problem ?? "no client" }
+        let status = client.status()
+        let fields: [String: Any] = [
+            "state": status.state.rawValue, "consent": status.consent, "pending": status.pending,
+            "losses": status.losses, "storageFailures": status.storageFailures, "suspended": status.suspended
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// Runs one scenario named by the launch environment, prints the result on a
+/// line of its own and ends the process, except for `hold` and `crash`.
+enum Scenario {
+    static func run(_ name: String, in lab: Lab, environment: [String: String]) async {
+        let count = environment["ARGOS_COUNT"].flatMap(Int.init) ?? 1
+        let seconds = environment["ARGOS_WAIT"].flatMap(Double.init) ?? 20
+        switch name {
+        case "capture", "hold":
+            // One handled error, then `ARGOS_COUNT` log entries.
+            lab.checkout()
+            for _ in 0..<count { lab.log() }
+            if name == "capture" { await lab.client?.flush() }
+        case "deliver":
+            let deadline = Date(timeIntervalSinceNow: seconds)
+            while let client = lab.client, Date() < deadline {
+                let status = await client.flush()
+                if status.pending == 0 || status.suspended { break }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        case "withdraw":
+            lab.client?.setConsent(false)
+            lab.client?.setConsent(true)
+            await lab.client?.flush()
+        case "crash":
+            lab.raise()
+            return
+        default:
+            break
+        }
+        print("ARGOS_RESULT " + lab.summary())
+        fflush(stdout)
+        if name != "hold" { exit(0) }
+    }
+}

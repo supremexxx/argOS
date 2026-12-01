@@ -20,9 +20,9 @@ What runs from source today, on SQLite and PostgreSQL:
 | [Dashboard](dashboard/README.md) (draft) | Sign-in, incident list and detail, triage |
 | `argos-retention` (Go) | Purge of expired raw events, finished jobs, deduplication receipts and aggregates |
 | [JavaScript SDK](sdks/javascript/README.md) (draft, Node and browser) | Error capture, filtering before a bounded local queue, delivery with retries |
-| [Swift SDK](sdks/swift/README.md) (draft, iOS) | Consent, log capture and filtering into a queue held in memory; no delivery yet |
+| [Swift SDK](sdks/swift/README.md) (draft, iOS) | Consent, error, exception and log capture, filtering before a bounded persistent queue, delivery with retries |
 
-Not available yet, among others: published SDK packages, delivery from the Swift SDK, an Android SDK, alerting, symbolication, metric queries, sessions, flows, OTLP and deployment packages.
+Not available yet, among others: published SDK packages, an Android SDK, native crash capture, alerting, symbolication, metric queries, sessions, flows, OTLP and deployment packages.
 
 All labels are redacted unless a project supplies a [privacy catalog](protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration), and grouping depends on it. Commands and their limits are described in the [Core documentation](core/README.md).
 
@@ -38,7 +38,7 @@ Run `npm run test:e2e` for the path from instance initialization through ingesti
 
 Run `npm run test:sdk` for the JavaScript SDK; it needs OpenSSL.
 
-Run `npm run test:swift` on macOS with Xcode for the [Swift SDK](sdks/swift/README.md#tests) on an iOS simulator.
+Run `npm run test:swift` on macOS with Xcode for the [Swift SDK](sdks/swift/README.md#tests) on an iOS simulator, and `npm run test:ios-e2e` to drive its test application against the server. The latter crashes that application on purpose.
 
 Run `npm run lint` for the JavaScript linter. See [contributing](CONTRIBUTING.md#development-standards) for the standards and [repository structure](docs/STRUCTURE.md) for the layout.
 
