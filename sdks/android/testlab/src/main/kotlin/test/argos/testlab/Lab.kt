@@ -6,6 +6,7 @@ import android.util.Base64
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import test.argos.sdk.ArgosApplication
+import test.argos.sdk.ArgosAttribute
 import test.argos.sdk.ArgosClient
 import test.argos.sdk.ArgosConfiguration
 import test.argos.sdk.ArgosDestination
@@ -42,10 +43,18 @@ class Lab(context: Context, private val settings: Bundle) {
                     "payload.frames[].function" to listOf("checkout"),
                     "payload.frames[].file" to listOf("Lab.kt"),
                     "payload.category" to listOf("checkout"),
+                    "payload.screen" to listOf("Checkout"),
+                    "breadcrumbs[].name" to listOf("Checkout", "checkout.open"),
+                    "attributes.phase" to listOf("checkout"),
                 ),
                 consent = settings.getString("ARGOS_CONSENT") != "false",
                 destination = destination,
                 captureUncaughtExceptions = true,
+                deviceContext = settings.getString("ARGOS_DEVICE") == "true",
+                // Off unless asked, so that a scenario holds only what it captures.
+                trackLifecycle = settings.getString("ARGOS_LIFECYCLE") == "true",
+                automaticSessions = settings.getString("ARGOS_LIFECYCLE") == "true",
+                sessionTimeoutMilliseconds = (settings.getString("ARGOS_SESSION_TIMEOUT")?.toLong() ?: 1800) * 1000,
             ),
         )
         client.start()
@@ -99,6 +108,13 @@ class Lab(context: Context, private val settings: Bundle) {
                     if (status.pending == 0 || status.suspended) break
                     Thread.sleep(250)
                 }
+            }
+            "context" -> {
+                client.setAttribute(ArgosAttribute.PHASE, "checkout")
+                client.captureScreen("Checkout")
+                client.addBreadcrumb("checkout.open")
+                checkout()
+                send()
             }
             "withdraw" -> {
                 client.setConsent(false)

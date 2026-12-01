@@ -21,9 +21,9 @@ internal class Disk : EventQueue by MemoryEventQueue() {
 
     override val pending: Int get() = written.size
 
-    override fun append(event: PendingEvent): Boolean {
+    override fun commit(events: List<PendingEvent>, session: SessionUpdate): Boolean {
         check(!broken)
-        written.add(event.body)
+        written.addAll(events.map { it.body })
         return true
     }
 

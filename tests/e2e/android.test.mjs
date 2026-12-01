@@ -62,6 +62,7 @@ deviceScenarios({
   name: "Android",
   sdk: "argos.kotlin",
   platform: "android",
+  system: "Android",
   catalog: {
     "application.id": ["argos.testlab"], "application.platform": ["android"], "sdk.name": ["argos.kotlin"],
     "payload.type": [bundle + ".CheckoutError", bundle + ".TestLabException"],
@@ -101,6 +102,8 @@ deviceScenarios({
     kill();
     return report;
   },
+  background() { adb("shell", "input", "keyevent", "KEYCODE_HOME"); },
+  foreground() { adb("shell", "am", "start", "-n", bundle + "/.MainActivity"); },
   queueFiles() {
     const list = path => adb("shell", "run-as", bundle, "ls", path).split(/\s+/).filter(Boolean);
     return list("no_backup/argos").flatMap(queue => list("no_backup/argos/" + queue).map(name => ({

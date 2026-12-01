@@ -41,7 +41,27 @@ public data class ArgosConfiguration(
     val destination: ArgosDestination? = null,
     /** Reports the exceptions that no thread catches. */
     val captureUncaughtExceptions: Boolean = false,
+    /**
+     * Adds the name and version of the system and the model of the device to
+     * every event. The server keeps them only if its catalog allows it.
+     */
+    val deviceContext: Boolean = false,
+    /**
+     * Reports when the application enters the foreground or the background, and
+     * leaves a breadcrumb for it.
+     */
+    val trackLifecycle: Boolean = true,
+    /**
+     * Starts a session with the foreground, and another after
+     * [sessionTimeoutMilliseconds] in the background. Without it, only
+     * `startSession` starts one.
+     */
+    val automaticSessions: Boolean = true,
+    val sessionTimeoutMilliseconds: Long = 30 * 60 * 1000L,
 )
+
+/** The attribute names the protocol allows. */
+public enum class ArgosAttribute { PHASE, SOURCE, REASON }
 
 public class ArgosConfigurationException(
     public val reason: Reason,
@@ -64,5 +84,8 @@ public class ArgosConfigurationException(
 
         /** Another client of this process already uses the queue of this destination. */
         QUEUE_IN_USE,
+
+        /** The session timeout is not from one second to a year. */
+        INVALID_SESSION_TIMEOUT,
     }
 }

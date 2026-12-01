@@ -22,10 +22,11 @@ private final class Disk: EventQueue, @unchecked Sendable {
     var losses: [String: Int] { [:] }
     func open() {}
     func close() {}
-    func append(_ event: PendingEvent) throws -> Bool {
+    func session() -> SessionRecord? { nil }
+    func commit(_ added: [PendingEvent], session: SessionUpdate) throws -> Bool {
         try lock.withLock {
             if broken { throw Failure() }
-            events.append(event.body)
+            events.append(contentsOf: added.map(\.body))
             return true
         }
     }

@@ -99,6 +99,13 @@ async function startProxy(port, tls, upstream) {
 
 const exchangeText = (body, encoding) => (encoding === "gzip" ? gunzipSync(body) : body).toString("utf8");
 
+// What a server lists to keep the context and sessions of either platform.
+const contextCatalog = {
+  "payload.screen": ["Checkout"], "breadcrumbs[].name": ["Checkout", "checkout.open", "app.foreground", "app.background"],
+  "attributes.phase": ["checkout"], "payload.end_reason": ["timeout", "interrupted", "manual", "shutdown"],
+  "device": ["os_name", "os_version", "model"]
+};
+
 export function deviceScenarios(driver) {
   let work, bin;
   before(async () => {
@@ -160,7 +167,7 @@ export function deviceScenarios(driver) {
 
     const tls = await certificates(dir);
     const catalog = join(dir, "privacy.json");
-    await writeFile(catalog, JSON.stringify({ [projectID]: driver.catalog }));
+    await writeFile(catalog, JSON.stringify({ [projectID]: { ...driver.catalog, ...contextCatalog } }));
 
     // The app keeps one address, as its queue belongs to it.
     const port = await freePort();
@@ -298,6 +305,68 @@ export function deviceScenarios(driver) {
       assert.equal(proxy.exchanges.length, 1);
       assert.equal(elsewhere.exchanges.length, 0);
       await scenario("withdraw", { ARGOS_KEY: currentKey });
+    });
+
+    await t.test("context joins the events and the allowed device fields are stored", async () => {
+      await direct();
+      const before = new Set((await stored()).map(row => row.id));
+      const result = await scenario("context", { ARGOS_KEY: currentKey, ARGOS_DEVICE: "true" });
+      assert.deepEqual([result.pending, result.losses], [0, {}]);
+      const added = (await stored()).filter(row => !before.has(row.id)).map(row => row.event);
+      assert.deepEqual(added.map(event => event.event_type).sort(), ["error.handled", "navigation.screen"]);
+      const error = added.find(event => event.event_type === "error.handled");
+      assert.deepEqual(error.attributes, { phase: "checkout" });
+      assert.deepEqual(error.breadcrumbs, [{ name: "Checkout" }, { name: "checkout.open" }]);
+      assert.equal(added.find(event => event.event_type === "navigation.screen").payload.screen, "Checkout");
+      for (const event of added) {
+        assert.deepEqual(Object.keys(event.device).sort(), ["model", "os_name", "os_version"]);
+        assert.equal(event.device.os_name, driver.system);
+      }
+      assert.ok((await stored()).filter(row => before.has(row.id)).every(row => row.event.device === undefined), "only when asked");
+    });
+
+    await t.test("sessions follow the application, its absences and its deaths", async () => {
+      await direct();
+      const before = new Set((await stored()).map(row => row.id));
+      const lifecycle = { ARGOS_KEY: currentKey, ARGOS_LIFECYCLE: "true", ARGOS_SESSION_TIMEOUT: 8 };
+      const added = async () => (await stored()).filter(row => !before.has(row.id)).map(row => row.event);
+      const pause = seconds => delay(seconds * 1000);
+
+      const first = driver.launch(settings("session", lifecycle));
+      await first.result;
+      await pause(2);
+      // A short absence resumes the session; one past the timeout replaces it.
+      driver.background();
+      await pause(2);
+      driver.foreground();
+      await pause(2);
+      driver.background();
+      await pause(11);
+      driver.foreground();
+      await pause(2);
+      await first.kill();
+      assert.equal((await scenario("deliver", lifecycle)).pending, 0);
+      await driver.crash(settings("crash", lifecycle));
+      assert.equal((await scenario("deliver", lifecycle)).pending, 0);
+
+      // A session that ended at once starts and ends at the same instant.
+      const rank = event => ["session.start", "", "session.end"].indexOf(event.event_type.startsWith("session.") && event.event_type !== "session.heartbeat" ? event.event_type : "");
+      const events = (await added()).sort((a, b) => a.timestamp.localeCompare(b.timestamp) || rank(a) - rank(b));
+      assert.ok(events.every(event => event.session_id), "every event belongs to a session");
+      const name = event => [event.event_type, event.event_type.startsWith("session.") ? event.payload.state : undefined, event.payload.end_reason].filter(Boolean).join(":");
+      const starts = events.filter(event => event.event_type === "session.start").map(event => event.session_id);
+      const reports = starts.map(id => events.filter(event => event.session_id === id && event.event_type.startsWith("session.")).map(name));
+      assert.deepEqual(reports, [
+        ["session.start:started", "session.heartbeat:background", "session.heartbeat:resumed", "session.heartbeat:background", "session.end:ended:timeout"],
+        ["session.start:started", "session.end:unknown:interrupted"],
+        ["session.start:started", "session.end:unknown:interrupted"],
+        ["session.start:started", "session.end:crashed:interrupted"],
+        ["session.start:started"]
+      ]);
+      const crash = events.find(event => event.event_type === "error.exception");
+      assert.equal(crash.session_id, starts[3]);
+      assert.deepEqual(crash.breadcrumbs, [{ name: "app.foreground" }]);
+      assert.equal(events.filter(event => event.event_type === "lifecycle.background").length, 2);
     });
 
     await t.test("the processed errors are read as incidents", async () => {

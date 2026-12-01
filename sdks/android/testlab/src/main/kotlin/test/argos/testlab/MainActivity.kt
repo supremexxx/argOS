@@ -50,10 +50,13 @@ class MainActivity : Activity() {
             list.post { throw TestLabException() }
             return
         }
-        thread {
-            lab.run(scenario)
-            Log.i("ArgosTestLab", "ARGOS_RESULT ${settings.getString("ARGOS_RUN")} ${lab.summary()}")
-            show()
+        // Posted, so that the activity has started when the scenario runs.
+        list.post {
+            thread {
+                lab.run(scenario)
+                Log.i("ArgosTestLab", "ARGOS_RESULT ${settings.getString("ARGOS_RUN")} ${lab.summary()}")
+                show()
+            }
         }
     }
 

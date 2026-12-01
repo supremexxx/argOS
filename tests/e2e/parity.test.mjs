@@ -28,7 +28,8 @@ const events = examples.map(example => ({
   sequence: "18446744073709551615", severity: "info", session_id: uuid(), installation_id: uuid(),
   trace_id: "0123456789abcdef0123456789abcdef", span_id: "0123456789abcdef",
   attributes: { phase: "x", source: "kept", reason: "dropped", other: 1, flag: true },
-  breadcrumbs: [{ name: "x" }, { name: "unlisted" }, { other: 1 }], device: { model: "synthetic" }
+  breadcrumbs: [{ name: "x" }, { name: "unlisted" }, { other: 1 }],
+  device: { os_name: "iOS", os_version: "27.2", model: "synthetic", id: "x" }
 }));
 
 const unusual = "é\u2028\u2029😀 \"quoted\" \\ \b\f\n\r\t\u0001\u001f\u007f <>&";
@@ -76,7 +77,8 @@ function catalog() {
   const values = ["x", "kept", unusual, "[redacted]", "/items/1", "/a b", "/a\u00a0b", "GET"];
   const strings = value => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
   const allowed = [...new Set([...values, ...events.flatMap(strings)])].filter(value => Buffer.byteLength(value) <= 128).slice(0, 100);
-  return Object.fromEntries(catalogPaths.map(path => [path, allowed]));
+  // "device" lists the fields a project keeps rather than values.
+  return Object.fromEntries(catalogPaths.map(path => [path, path === "device" ? ["os_name", "os_version", "model"] : allowed]));
 }
 
 const batch = (...items) => ({ ...base, envelope_id: uuid(), events: items });

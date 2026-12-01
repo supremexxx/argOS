@@ -1,5 +1,6 @@
 package test.argos.sdk
 
+import android.app.Application
 import android.content.Context
 import java.util.Calendar
 import java.util.GregorianCalendar
@@ -24,11 +25,14 @@ internal class Parts(
     val now: () -> Long = System::currentTimeMillis,
     val makeId: () -> UUID = UUID::randomUUID,
     val random: () -> Double = Math::random,
+    val device: () -> Map<String, String> = DeviceContext::current,
+    /** Starts following the application and returns how to stop. */
+    val lifecycle: ((ArgosClient) -> () -> Unit)? = null,
 )
 
 /**
- * Runtime of the SDK: lifecycle, consent, capture and delivery. Every function
- * is safe from any thread, and none throws into the application once the client
+ * Runtime of the SDK: lifecycle, consent, context, sessions, capture and
+ * delivery. Every function is safe from any thread, and none throws into the application once the client
  * is created.
  */
 public class ArgosClient internal constructor(configuration: ArgosConfiguration, parts: Parts) {
@@ -48,6 +52,11 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     private val now = parts.now
     private val makeId = parts.makeId
     private val random = parts.random
+    private val readDevice = parts.device
+    private val lifecycle = parts.lifecycle
+    private val sendsDeviceContext = configuration.deviceContext
+    private val tracksLifecycle = configuration.trackLifecycle
+    private val sessionRules = SessionMachine.Rules(configuration.automaticSessions, configuration.sessionTimeoutMilliseconds)
 
     // `lock` guards every property below it.
     private val lock = ReentrantLock()
@@ -75,8 +84,30 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
 
     /** A delivery that has not started yet; later calls of `flush` share it. */
     private var queued: FutureTask<ArgosStatus>? = null
+    private var stopObserving: (() -> Unit)? = null
+
+    /**
+     * Where the application is, followed even without consent as it is not
+     * collected then.
+     */
+    private var inForeground = false
+
+    /** The session, once collection has begun and read what an earlier run left. */
+    private var sessions: SessionState? = null
+    private val breadcrumbs = ArrayList<String>()
+    private val attributes = LinkedHashMap<ArgosAttribute, String>()
+    private var device: Map<String, String>? = null
 
     private enum class Phase { NEW, STARTED, STOPPED }
+
+    /** What an event takes from the client when its capture begins. */
+    private data class Surroundings(
+        val epoch: Int,
+        val sessionId: String?,
+        val breadcrumbs: List<String>,
+        val attributes: Map<ArgosAttribute, String>,
+        val device: Map<String, String>?,
+    )
 
     private class Batch(val events: List<PendingEvent>, val epoch: Int, val attempt: Int)
 
@@ -92,8 +123,13 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             phase = Phase.STARTED
             openQueue()
             if (transport != null) startDelivery(transport)
+            beginSessions()
         }
         if (capturesUncaught) UncaughtExceptions.observe(this)
+        if (tracksLifecycle) {
+            val stop = lifecycle?.invoke(this)
+            lock.withLock { if (phase == Phase.STARTED) stopObserving = stop else stop?.invoke() }
+        }
     }
 
     /**
@@ -104,7 +140,10 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         UncaughtExceptions.forget(this)
         lock.withLock {
             if (phase == Phase.STOPPED) return
+            drive(SessionInput.SHUTDOWN)
             phase = Phase.STOPPED
+            stopObserving?.invoke()
+            stopObserving = null
             transport?.invalidate()
             // Deliveries already asked for still run, and stop at once.
             executor?.shutdown()
@@ -125,11 +164,141 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     public fun setConsent(granted: Boolean) {
         lock.withLock {
             consent = granted
-            if (granted) return
+            if (granted) {
+                beginSessions()
+                return
+            }
             consentEpoch++
             transport?.cancel()
+            sessions = null
+            breadcrumbs.clear()
+            attributes.clear()
             purgeRequired = true
             purge()
+        }
+    }
+
+    // Context and sessions
+
+    /**
+     * Remembers a listed name, to join the events captured from now on. The last
+     * hundred are kept, in memory. False when it was not kept.
+     */
+    public fun addBreadcrumb(name: String): Boolean = lock.withLock { collecting && leaveBreadcrumb(name) }
+
+    /**
+     * Sets or, with null, removes an attribute of the events captured from now
+     * on. The value must be listed under `attributes.<name>`.
+     */
+    public fun setAttribute(attribute: ArgosAttribute, value: String?): Boolean = lock.withLock {
+        when {
+            !collecting -> false
+            value == null -> {
+                attributes.remove(attribute)
+                true
+            }
+            !catalog.allows("attributes." + attribute.name.lowercase(Locale.US), value) -> false
+            else -> {
+                attributes[attribute] = value
+                true
+            }
+        }
+    }
+
+    /**
+     * Records that a screen is shown, and leaves a breadcrumb when its name is
+     * also listed under `breadcrumbs[].name`.
+     */
+    public fun captureScreen(name: String): UUID? {
+        addBreadcrumb(name)
+        return capture(null) { event ->
+            event["payload"] = mapOf("screen" to name)
+            "navigation.screen"
+        }
+    }
+
+    /** Ends the current session, if any, and starts another. */
+    public fun startSession() {
+        lock.withLock { drive(SessionInput.START) }
+    }
+
+    public fun endSession() {
+        lock.withLock { drive(SessionInput.END) }
+    }
+
+    /**
+     * Called by the SDK as activities start and stop. A client created after the
+     * first activity started learns of the foreground at the next one.
+     */
+    public fun applicationEnteredForeground() {
+        lock.withLock {
+            inForeground = true
+            enterForeground()
+        }
+    }
+
+    public fun applicationEnteredBackground() {
+        lock.withLock {
+            inForeground = false
+            if (!tracksLifecycle || sessions?.foreground != true) return
+            leaveBreadcrumb(LIFECYCLE_BREADCRUMBS[1])
+            drive(SessionInput.BACKGROUND)
+        }
+    }
+
+    /** The lock is held. */
+    private fun enterForeground() {
+        if (!tracksLifecycle || !inForeground || !collecting || sessions?.foreground != false) return
+        leaveBreadcrumb(LIFECYCLE_BREADCRUMBS[0])
+        drive(SessionInput.FOREGROUND)
+    }
+
+    private fun leaveBreadcrumb(name: String): Boolean {
+        if (!catalog.allows("breadcrumbs[].name", name)) return false
+        breadcrumbs.add(name)
+        if (breadcrumbs.size > BREADCRUMB_LIMIT) breadcrumbs.removeAt(0)
+        return true
+    }
+
+    /**
+     * Collection begins: reports the session an earlier run left, then follows
+     * this one. The lock is held.
+     */
+    private fun beginSessions() {
+        if (!collecting || sessions != null || !ready()) return
+        // Wrapped, as there may be no stored session to read.
+        val stored = attempt { listOf(queue.session()) } ?: return
+        sessions = SessionState(session = stored.single())
+        drive(SessionInput.LAUNCH)
+        enterForeground()
+    }
+
+    /**
+     * Applies one input to the session and records what it reports, together.
+     * The lock is held.
+     */
+    private fun drive(input: SessionInput) {
+        if (!collecting) return
+        if (sessions == null) beginSessions()
+        val current = sessions ?: return
+        if (!ready()) return
+        try {
+            val time = now()
+            val result = SessionMachine.step(current, input, time, { makeId().toString() }, sessionRules)
+            sessions = result.state
+            val events = result.events.mapNotNull { reported ->
+                // A session event belongs to the session it reports, even one that ended.
+                val around = surroundings().copy(sessionId = reported.sessionId)
+                build(around, reported.at, time) { event ->
+                    event["payload"] = reported.payload
+                    reported.type
+                }?.second
+            }
+            if (events.isNotEmpty() || result.state.session != current.session) {
+                attempt { queue.commit(events, SessionUpdate.Save(result.state.session)) }
+            }
+        } catch (_: Exception) {
+            storageFailures++
         }
     }
 
@@ -166,7 +335,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
 
     /** Saves an exception that is about to end the process. A later run sends it. */
     internal fun captureUncaught(error: Throwable) {
-        capture(1000) { event ->
+        capture(1000, SessionInput.CRASH) { event ->
             event["severity"] = "fatal"
             event["payload"] = ErrorReport.payload(error, handled = false)
             "error.exception"
@@ -178,30 +347,64 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
      * on, outside the lock, and returns the event type. With patience, the
      * capture is abandoned rather than waiting longer for the lock.
      */
-    private fun capture(patience: Long?, fill: (MutableMap<String, Any?>) -> String): UUID? {
+    private fun capture(
+        patience: Long?,
+        activity: SessionInput = SessionInput.CAPTURE,
+        fill: (MutableMap<String, Any?>) -> String,
+    ): UUID? {
         try {
-            val epoch = locked(patience) { if (collecting) consentEpoch else null } ?: return null
-            val id = makeId()
+            val around = locked(patience) { if (collecting) surroundings() else null } ?: return null
             val time = now()
-            val event = LinkedHashMap<String, Any?>()
-            event["schema_version"] = "1.0"
-            event["event_id"] = id.toString()
-            event["timestamp"] = timestamp(time)
-            event["application"] = application.fields.toMap()
-            event["sdk"] = mapOf("name" to SDK_NAME, "version" to SDK_VERSION)
-            event["event_type"] = fill(event)
-            val clean = PrivacyFilter.filter(event, catalog) ?: return null
-            val pending = PendingEvent(id.toString(), Json.encode(clean), time)
+            val (id, pending) = build(around, time, time, fill) ?: return null
             return locked(patience) {
-                if (!collecting || consentEpoch != epoch || !ready()) {
+                if (!collecting || consentEpoch != around.epoch || !ready()) {
                     null
                 } else {
-                    id.takeIf { attempt { queue.append(pending) } == true }
+                    var update: SessionUpdate = SessionUpdate.Keep
+                    val current = sessions
+                    if (current?.session != null) {
+                        val next = SessionMachine.step(current, activity, time, { "" }, sessionRules).state
+                        sessions = next
+                        update = SessionUpdate.Save(next.session)
+                    }
+                    id.takeIf { attempt { queue.commit(listOf(pending), update) } == true }
                 }
             }
         } catch (_: Exception) {
             return null
         }
+    }
+
+    /** The lock is held. */
+    private fun surroundings(): Surroundings {
+        if (sendsDeviceContext && device == null) device = readDevice()
+        return Surroundings(consentEpoch, sessions?.session?.id, breadcrumbs.toList(), attributes.toMap(), device)
+    }
+
+    /** The filtered event, ready to be queued, or null when the filter refuses it. */
+    private fun build(
+        around: Surroundings,
+        time: Long,
+        queuedAt: Long,
+        fill: (MutableMap<String, Any?>) -> String,
+    ): Pair<UUID, PendingEvent>? {
+        val id = makeId()
+        val event = LinkedHashMap<String, Any?>()
+        event["schema_version"] = "1.0"
+        event["event_id"] = id.toString()
+        event["timestamp"] = timestamp(time)
+        event["application"] = application.fields.toMap()
+        event["sdk"] = mapOf("name" to SDK_NAME, "version" to SDK_VERSION)
+        event["event_type"] = fill(event)
+        around.sessionId?.let { event["session_id"] = it }
+        if (around.breadcrumbs.isNotEmpty()) event["breadcrumbs"] = around.breadcrumbs.map { mapOf("name" to it) }
+        if (around.attributes.isNotEmpty()) {
+            event["attributes"] = around.attributes.entries.associate { (name, value) -> name.name.lowercase(Locale.US) to value }
+        }
+        around.device?.let { event["device"] = it }
+        val clean = PrivacyFilter.filter(event, catalog) ?: return null
+        // Retention counts from the time of queuing, not of the event.
+        return id to PendingEvent(id.toString(), Json.encode(clean), queuedAt)
     }
 
     private fun <T> locked(patience: Long?, body: () -> T): T? {
@@ -409,6 +612,9 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         const val BATCH_BYTES = 4 * 1024 * 1024 + 512 * 1024
         const val REQUESTS_PER_FLUSH = 20
         private const val COMPRESSION_THRESHOLD = 1024
+        private const val BREADCRUMB_LIMIT = 100
+        private val LIFECYCLE_BREADCRUMBS = listOf("app.foreground", "app.background")
+        private const val YEAR_MILLISECONDS = 366L * 24 * 3600 * 1000
 
         /** Validates the application and catalog, adding the build constants. */
         fun vocabulary(configuration: ArgosConfiguration): PrivacyCatalog {
@@ -427,13 +633,28 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             allow("sdk.name", SDK_NAME)
             allow("sdk.version", SDK_VERSION)
             allow("payload.category", DEFAULT_CATEGORY)
-            return PrivacyCatalog(vocabulary)
+            SessionMachine.endReasons.forEach { allow("payload.end_reason", it) }
+            if (configuration.trackLifecycle) LIFECYCLE_BREADCRUMBS.forEach { allow("breadcrumbs[].name", it) }
+            if (configuration.deviceContext) DeviceContext.fields.forEach { allow("device", it) }
+            val catalog = PrivacyCatalog(vocabulary)
+            if (configuration.sessionTimeoutMilliseconds !in 1000..YEAR_MILLISECONDS) {
+                throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_SESSION_TIMEOUT)
+            }
+            return catalog
         }
 
         private fun androidParts(context: Context, configuration: ArgosConfiguration): Parts {
             // Checked first, so that a refused configuration claims no queue.
             vocabulary(configuration)
-            val destination = configuration.destination?.let(::Destination) ?: return Parts(MemoryEventQueue())
+            val lifecycle = (context.applicationContext as? Application)?.let { host ->
+                { client: ArgosClient ->
+                    val observer = LifecycleObserver(host, client)
+                    observer.start()
+                    observer::stop
+                }
+            }
+            val destination = configuration.destination?.let(::Destination)
+                ?: return Parts(MemoryEventQueue(), lifecycle = lifecycle)
             // Files that Android does not restore onto another device.
             val root = context.applicationContext.noBackupFilesDir
             val directory = QueueDirectory.claim(QueueDirectory.standard(root, destination.origin, configuration.application))
@@ -442,6 +663,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                 HttpsTransport(destination),
                 directory,
                 Delivery.FLUSH_MILLISECONDS,
+                lifecycle = lifecycle,
             )
         }
 

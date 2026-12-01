@@ -56,6 +56,16 @@ var (
 	methods       = map[string]bool{"GET": true, "POST": true, "PUT": true, "DELETE": true, "PATCH": true, "HEAD": true, "OPTIONS": true, "TRACE": true, "CONNECT": true}
 	attributeKeys = []string{"phase", "source", "reason"}
 	hexAddress    = regexp.MustCompile(`^0[xX][0-9a-fA-F]{1,16}$`)
+	osVersion     = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,6}){0,3}$`)
+	deviceModel   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ,._()+-]{0,63}$`)
+	osNames       = map[string]bool{"Android": true, "iOS": true, "iPadOS": true, "macOS": true, "tvOS": true, "visionOS": true, "watchOS": true}
+	// Device context is off unless the catalog lists a field under "device". Its
+	// values are open sets, so each one is held to a narrow format instead.
+	deviceFields = map[string]func(string) bool{
+		"os_name":    func(value string) bool { return osNames[value] },
+		"os_version": osVersion.MatchString,
+		"model":      deviceModel.MatchString,
+	}
 )
 
 const (
@@ -63,6 +73,7 @@ const (
 	hiddenRoute = "/[redacted]"
 	filterLimit = 256 * 1024
 	crumbPath   = "breadcrumbs[].name"
+	devicePath  = "device"
 )
 
 // Catalog lists the exact values a project may keep at specific paths. It comes
@@ -90,7 +101,7 @@ func paths(rule any, path string, add func(string)) {
 
 // CatalogPaths returns every path a catalog can open.
 func CatalogPaths() []string {
-	found := map[string]bool{crumbPath: true}
+	found := map[string]bool{crumbPath: true, devicePath: true}
 	add := func(path string) { found[path] = true }
 	paths(common, "", add)
 	for _, payload := range families {
@@ -131,7 +142,7 @@ func Catalogs(data []byte) (map[platform.Project]Catalog, error) {
 			}
 			catalog[path] = map[string]bool{}
 			for _, value := range values {
-				if len(value) > 128 {
+				if len(value) > 128 || path == devicePath && deviceFields[value] == nil {
 					return nil, platform.Validation
 				}
 				catalog[path][value] = true
@@ -312,6 +323,18 @@ func (p *projection) event(event map[string]any) (map[string]any, bool) {
 		}
 		if len(kept) > 0 {
 			clean["breadcrumbs"] = kept
+		}
+	}
+	if device, ok := event[devicePath].(map[string]any); ok {
+		kept := map[string]any{}
+		for key, valid := range deviceFields {
+			// A value outside its format is left out; it never rejects the event.
+			if text, ok := device[key].(string); ok && p.catalog[devicePath][key] && valid(text) {
+				kept[key] = text
+			}
+		}
+		if len(kept) > 0 {
+			clean[devicePath] = kept
 		}
 	}
 	return clean, true

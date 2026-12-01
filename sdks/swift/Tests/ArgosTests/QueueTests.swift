@@ -67,6 +67,29 @@ enum QueueKind: String, CaseIterable, Sendable {
     }
 
     @Test(arguments: QueueKind.allCases)
+    func keepsTheSessionWithItsEvents(kind: QueueKind) throws {
+        let scratch = Scratch()
+        let queue = try kind.make(scratch, maximumBytes: 10)
+        #expect(try queue.session() == nil)
+        var record = SessionRecord(id: queued(9).id, lastActivity: 5, backgroundSince: nil)
+        #expect(try queue.commit([queued(1), queued(2)], session: .save(record)))
+        #expect(try queue.session() == record)
+        record.backgroundSince = 7
+        record.crashed = true
+        #expect(try !queue.commit([queued(3, bytes: 11), queued(4)], session: .save(record)))
+        #expect(try queue.session() == record)
+        try queue.commit([], session: .keep)
+        #expect(try queue.session() == record)
+        #expect(queue.pending == 2)
+        try queue.commit([], session: .save(nil))
+        #expect(try queue.session() == nil)
+        try queue.commit([], session: .save(record))
+        try queue.purge()
+        try queue.open()
+        #expect(try queue.session() == nil)
+    }
+
+    @Test(arguments: QueueKind.allCases)
     func limitsAndExpires(kind: QueueKind) throws {
         let scratch = Scratch()
         let queue = try kind.make(scratch)

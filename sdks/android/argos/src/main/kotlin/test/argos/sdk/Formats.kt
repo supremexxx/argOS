@@ -16,6 +16,18 @@ internal object Formats {
     /** `1.0`, `1.7`, `1.12`, without a leading zero in the minor number. */
     fun isVersion(text: String): Boolean = version.matches(text)
 
+    private val systems = setOf("Android", "iOS", "iPadOS", "macOS", "tvOS", "visionOS", "watchOS")
+    private val systemVersion = Regex("[0-9]{1,4}(\\.[0-9]{1,6}){0,3}")
+    private val model = Regex("[A-Za-z0-9][A-Za-z0-9 ,._()+-]{0,63}")
+
+    /** The narrow formats of the three device fields. */
+    fun isDeviceValue(text: String, field: String): Boolean = when (field) {
+        "os_name" -> text in systems
+        "os_version" -> systemVersion.matches(text)
+        "model" -> model.matches(text)
+        else -> false
+    }
+
     fun isUInt64(text: String): Boolean =
         unsigned.matches(text) && (text.length < 20 || text <= "18446744073709551615")
 

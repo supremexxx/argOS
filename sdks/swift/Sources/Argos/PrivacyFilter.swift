@@ -1,6 +1,7 @@
 // Port of `protocol/contracts/v1/privacy.mjs`, checked against the shared
-// vectors. Only the paths described here may reach storage. The error and log
-// families are implemented; every other family is refused.
+// vectors. Only the paths described here may reach storage. The error, log,
+// session, lifecycle and navigation families are implemented; every other family
+// is refused.
 
 enum PrivacyFilter {
     static let marker = "[redacted]"
@@ -29,7 +30,10 @@ enum PrivacyFilter {
     ])
     private static let families: [String: Rule] = [
         "error": error,
-        "log": .object([("category", .label), ("message", .hidden)])
+        "log": .object([("category", .label), ("message", .hidden)]),
+        "session": .object([("state", .checked), ("end_reason", .label)]),
+        "lifecycle": .object([("transition", .checked)]),
+        "navigation": .object([("screen", .label)])
     ]
     private static let common: [(String, Rule)] = [
         ("schema_version", .checked), ("event_id", .checked), ("event_type", .checked), ("timestamp", .checked),
@@ -74,6 +78,14 @@ enum PrivacyFilter {
                     }
                 }
                 if !kept.isEmpty { clean["breadcrumbs"] = .array(kept) }
+            }
+            if let device = input["device"]?.object {
+                var kept = JSONObject()
+                // A value outside its format is left out; it never refuses the event.
+                for key in DeviceContext.fields where catalog.allows("device", key) {
+                    if let value = device[key]?.string, Formats.isDeviceValue(value, field: key) { kept.append(key, .string(value)) }
+                }
+                if !kept.isEmpty { clean["device"] = .object(kept) }
             }
             guard EventSchema.accepts(clean), JSONValue.object(clean).encoded().count <= eventBytes else { return nil }
             return clean

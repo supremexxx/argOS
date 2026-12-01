@@ -20,10 +20,10 @@ What runs from source today, on SQLite and PostgreSQL:
 | [Dashboard](dashboard/README.md) (draft) | Sign-in, incident list and detail, triage |
 | `argos-retention` (Go) | Purge of expired raw events, finished jobs, deduplication receipts and aggregates |
 | [JavaScript SDK](sdks/javascript/README.md) (draft, Node and browser) | Error capture, filtering before a bounded local queue, delivery with retries |
-| [Swift SDK](sdks/swift/README.md) (draft, iOS) | Consent, error, exception and log capture, filtering before a bounded persistent queue, delivery with retries |
+| [Swift SDK](sdks/swift/README.md) (draft, iOS) | Consent, error, exception and log capture, breadcrumbs, sessions, filtering before a bounded persistent queue, delivery with retries |
 | [Android SDK](sdks/android/README.md) (draft, Android 6 and later) | The same scope as the Swift SDK, with full stacks for exceptions |
 
-Not available yet, among others: published SDK packages, native crash capture, alerting, symbolication, metric queries, sessions, flows, OTLP and deployment packages.
+Not available yet, among others: published SDK packages, native crash capture, alerting, symbolication, metric queries, session views, flows, OTLP and deployment packages.
 
 All labels are redacted unless a project supplies a [privacy catalog](protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration), and grouping depends on it. Commands and their limits are described in the [Core documentation](core/README.md).
 

@@ -49,34 +49,60 @@ internal class SqliteEventQueue(
         database = null
     }
 
-    override fun append(event: PendingEvent): Boolean {
-        if (event.body.size > maximumBytes) {
-            transaction { count("oversize", 1) }
-            reload()
-            return false
-        }
+    override fun commit(events: List<PendingEvent>, session: SessionUpdate): Boolean {
+        var held = true
         recovering {
             transaction {
-                // The oldest events make room for new ones.
                 var total = bytes
-                var evicted = 0
-                while (total + event.body.size > maximumBytes) {
-                    val oldest = rows("SELECT sequence, bytes FROM events ORDER BY sequence LIMIT 1") {
-                        it.getLong(0) to it.getLong(1)
-                    }.firstOrNull() ?: break
-                    opened().execSQL("DELETE FROM events WHERE sequence = ?", arrayOf<Any>(oldest.first))
-                    total -= oldest.second
-                    evicted++
+                for (event in events) {
+                    if (event.body.size > maximumBytes) {
+                        count("oversize", 1)
+                        held = false
+                    } else {
+                        total = insert(event, total)
+                    }
                 }
-                if (evicted > 0) count("queue_full", evicted)
-                opened().execSQL(
-                    "INSERT INTO events (id, body, bytes, queued_at, attempt, next_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    arrayOf<Any>(event.id, event.body, event.body.size, event.queuedAt, event.attempt, event.nextAt),
-                )
+                if (session is SessionUpdate.Save) store(session.record)
             }
         }
         reload()
-        return true
+        return held
+    }
+
+    /** Returns the bytes held afterwards. */
+    private fun insert(event: PendingEvent, held: Long): Long {
+        // The oldest events make room for new ones.
+        var total = held
+        var evicted = 0
+        while (total + event.body.size > maximumBytes) {
+            val oldest = rows("SELECT sequence, bytes FROM events ORDER BY sequence LIMIT 1") {
+                it.getLong(0) to it.getLong(1)
+            }.firstOrNull() ?: break
+            opened().execSQL("DELETE FROM events WHERE sequence = ?", arrayOf<Any>(oldest.first))
+            total -= oldest.second
+            evicted++
+        }
+        if (evicted > 0) count("queue_full", evicted)
+        opened().execSQL(
+            "INSERT INTO events (id, body, bytes, queued_at, attempt, next_at) VALUES (?, ?, ?, ?, ?, ?)",
+            arrayOf<Any>(event.id, event.body, event.body.size, event.queuedAt, event.attempt, event.nextAt),
+        )
+        return total + event.body.size
+    }
+
+    private fun store(record: SessionRecord?) {
+        opened().execSQL("DELETE FROM session")
+        if (record == null) return
+        opened().execSQL(
+            "INSERT INTO session (id, last_activity, background_since, crashed) VALUES (?, ?, ?, ?)",
+            arrayOf<Any?>(record.id, record.lastActivity, record.backgroundSince, if (record.crashed) 1 else 0),
+        )
+    }
+
+    override fun session(): SessionRecord? = recovering {
+        rows("SELECT id, last_activity, background_since, crashed FROM session LIMIT 1") {
+            SessionRecord(it.getString(0), it.getLong(1), if (it.isNull(2)) null else it.getLong(2), it.getInt(3) != 0)
+        }.firstOrNull()
     }
 
     override fun due(time: Long, limit: Int): List<PendingEvent> = recovering {
@@ -158,7 +184,10 @@ internal class SqliteEventQueue(
 
     /** Deletes every event of the open database, then the marker. */
     private fun erase() {
-        opened().execSQL("DELETE FROM events")
+        transaction {
+            opened().execSQL("DELETE FROM events")
+            opened().execSQL("DELETE FROM session")
+        }
         reload()
         delete(marker)
     }
@@ -196,6 +225,10 @@ internal class SqliteEventQueue(
                     "next_at INTEGER NOT NULL)",
             )
             opened.execSQL("CREATE TABLE IF NOT EXISTS losses (reason TEXT PRIMARY KEY, count INTEGER NOT NULL)")
+            opened.execSQL(
+                "CREATE TABLE IF NOT EXISTS session (id TEXT NOT NULL, last_activity INTEGER NOT NULL, " +
+                    "background_since INTEGER, crashed INTEGER NOT NULL)",
+            )
             reload()
         } catch (failure: Exception) {
             close()

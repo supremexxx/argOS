@@ -1,8 +1,9 @@
 package test.argos.sdk
 
 // Port of `protocol/contracts/v1/privacy.mjs`, checked against the shared
-// vectors. Only the paths described here may reach storage. The error and log
-// families are implemented; every other family is refused.
+// vectors. Only the paths described here may reach storage. The error, log,
+// session, lifecycle and navigation families are implemented; every other family
+// is refused.
 
 /**
  * The labels allowed through the filter, listed by field path as in the protocol
@@ -10,7 +11,9 @@ package test.argos.sdk
  */
 internal class PrivacyCatalog(values: Map<String, List<String>> = emptyMap()) {
     private val allowed: Map<String, Set<String>> = values.mapValues { (path, labels) ->
-        if (labels.size > VALUES_PER_PATH || labels.any { utf8Length(it) > BYTES_PER_VALUE }) {
+        if (labels.size > VALUES_PER_PATH || labels.any { utf8Length(it) > BYTES_PER_VALUE } ||
+            (path == "device" && !DeviceContext.fields.containsAll(labels))
+        ) {
             throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_CATALOG, path)
         }
         labels.toHashSet()
@@ -63,6 +66,9 @@ internal object PrivacyFilter {
     private val families = mapOf(
         "error" to error,
         "log" to Rule.Fields(listOf("category" to Rule.Label, "message" to Rule.Hidden)),
+        "session" to Rule.Fields(listOf("state" to Rule.Checked, "end_reason" to Rule.Label)),
+        "lifecycle" to Rule.Fields(listOf("transition" to Rule.Checked)),
+        "navigation" to Rule.Fields(listOf("screen" to Rule.Label)),
     )
     private val common: List<Pair<String, Rule>> = listOf(
         "schema_version" to Rule.Checked, "event_id" to Rule.Checked, "event_type" to Rule.Checked,
@@ -149,6 +155,16 @@ internal object PrivacyFilter {
                     if (name is String && catalog.allows("breadcrumbs[].name", name)) kept.add(mapOf("name" to name))
                 }
                 if (kept.isNotEmpty()) clean["breadcrumbs"] = kept
+            }
+            val device = input["device"]
+            if (device is Map<*, *>) {
+                // A value outside its format is left out; it never refuses the event.
+                val kept = LinkedHashMap<String, Any?>()
+                for (key in DeviceContext.fields) {
+                    val value = device[key]
+                    if (catalog.allows("device", key) && value is String && Formats.isDeviceValue(value, key)) kept[key] = value
+                }
+                if (kept.isNotEmpty()) clean["device"] = kept
             }
             clean.takeIf { EventSchema.accepts(it) && Json.encode(it).size <= EVENT_BYTES }
         } catch (_: Refusal) {

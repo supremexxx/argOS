@@ -31,6 +31,13 @@ const common = {
 };
 const methods = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT"]);
 const attributeKeys = ["phase", "source", "reason"];
+// Device context is off unless the catalog lists a field under "device". Its
+// values are open sets, so each one is held to a narrow format instead.
+const deviceFields = {
+  os_name: value => ["Android", "iOS", "iPadOS", "macOS", "tvOS", "visionOS", "watchOS"].includes(value),
+  os_version: value => /^[0-9]{1,4}(\.[0-9]{1,6}){0,3}$/.test(value),
+  model: value => /^[A-Za-z0-9][A-Za-z0-9 ,._()+-]{0,63}$/.test(value)
+};
 const marker = "[redacted]";
 const limit = 256 * 1024;
 
@@ -46,7 +53,8 @@ export const catalogPaths = Object.freeze([...new Set([
   ...pathsOf(common, ""),
   ...Object.values(families).flatMap(payload => pathsOf(payload, "payload")),
   ...attributeKeys.map(key => "attributes." + key),
-  "breadcrumbs[].name"
+  "breadcrumbs[].name",
+  "device"
 ])]);
 
 // Catalogs come from trusted local build metadata or server configuration.
@@ -55,7 +63,8 @@ export function createPrivacyPolicy(catalog = {}) {
   const allowed = new Map();
   for (const [path, values] of Object.entries(catalog)) {
     if (!Array.isArray(values) || values.length > 100 ||
-        !values.every(v => typeof v === "string" && utf8Length(v) <= 128)) {
+        !values.every(v => typeof v === "string" && utf8Length(v) <= 128) ||
+        (path === "device" && !values.every(v => Object.hasOwn(deviceFields, v)))) {
       throw new TypeError("invalid_privacy_catalog");
     }
     allowed.set(path, new Set(values));
@@ -137,6 +146,15 @@ export function filterForPersistence(event, policy = defaults) {
         if (typeof name === "string" && policy.allows("breadcrumbs[].name", name)) {
           (clean.breadcrumbs ??= []).push({ name });
         }
+      }
+    }
+    const enabled = Object.keys(deviceFields).filter(key => policy.allows("device", key));
+    const device = enabled.length ? field(event, "device") : undefined;
+    if (device && typeof device === "object" && !Array.isArray(device)) {
+      for (const key of enabled) {
+        const value = field(device, key);
+        // A value outside its format is left out; it never rejects the event.
+        if (typeof value === "string" && deviceFields[key](value)) (clean.device ??= {})[key] = value;
       }
     }
     if (validateTelemetryEvent(clean).length || utf8Length(JSON.stringify(clean)) > limit) return null;

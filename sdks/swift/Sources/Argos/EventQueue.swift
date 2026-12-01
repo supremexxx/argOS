@@ -23,15 +23,25 @@ enum QueueChange: Sendable, Equatable {
     case postpone(id: String, until: Int64, attempt: Int? = nil)
 }
 
-/// Where filtered events wait. Only the filter's output reaches `append`. The
-/// client calls these methods one at a time.
+/// What a commit does to the stored session.
+enum SessionUpdate: Sendable, Equatable {
+    case keep
+    case save(SessionRecord?)
+}
+
+/// Where filtered events wait, with the session that outlives the process. Only
+/// the filter's output reaches `commit`. The client calls these methods one at a
+/// time.
 protocol EventQueue: AnyObject {
     /// Prepares the storage. Further calls change nothing.
     func open() throws
     /// Releases the storage. `purge` still works afterwards.
     func close()
-    /// False when the event cannot be held and was counted as lost.
-    func append(_ event: PendingEvent) throws -> Bool
+    /// Adds the events and updates the session, all or nothing. False when an
+    /// event cannot be held and was counted as lost.
+    @discardableResult
+    func commit(_ events: [PendingEvent], session: SessionUpdate) throws -> Bool
+    func session() throws -> SessionRecord?
     /// Events whose next attempt is due, oldest first.
     func due(at time: Int64, limit: Int) throws -> [PendingEvent]
     func find(_ ids: [String]) throws -> [PendingEvent]
@@ -39,11 +49,18 @@ protocol EventQueue: AnyObject {
     func apply(_ changes: [QueueChange]) throws
     /// Drops events queued at or before `time`.
     func expire(queuedAtOrBefore time: Int64) throws
-    /// Discards every event, opened or not. When it throws, events may remain
-    /// and nothing may be delivered until a later purge succeeds.
+    /// Discards every event and the session, opened or not. When it throws,
+    /// they may remain and nothing may be delivered until a later purge
+    /// succeeds.
     func purge() throws
     var pending: Int { get }
     var losses: [String: Int] { get }
+}
+
+extension EventQueue {
+    /// One event, leaving the session as it is.
+    @discardableResult
+    func append(_ event: PendingEvent) throws -> Bool { try commit([event], session: .keep) }
 }
 
 /// Bounded queue held in memory; its content is lost with the process.
@@ -54,15 +71,24 @@ final class MemoryEventQueue: EventQueue {
     private(set) var events: [PendingEvent] = []
     private(set) var losses: [String: Int] = [:]
     private var bytes = 0
+    private var stored: SessionRecord?
 
     init(maximumBytes: Int = defaultBytes) { self.maximumBytes = maximumBytes }
+
+    func session() -> SessionRecord? { stored }
+
+    func commit(_ events: [PendingEvent], session: SessionUpdate) throws -> Bool {
+        let held = events.map { add($0) }
+        if case .save(let record) = session { stored = record }
+        return !held.contains(false)
+    }
 
     var pending: Int { events.count }
 
     func open() {}
     func close() {}
 
-    func append(_ event: PendingEvent) throws -> Bool {
+    private func add(_ event: PendingEvent) -> Bool {
         guard event.body.count <= maximumBytes else {
             losses["oversize", default: 0] += 1
             return false
@@ -112,6 +138,7 @@ final class MemoryEventQueue: EventQueue {
     func purge() throws {
         events.removeAll()
         bytes = 0
+        stored = nil
     }
 }
 
@@ -127,7 +154,8 @@ final class FallbackEventQueue: EventQueue {
     var losses: [String: Int] { memory.losses }
     func open() {}
     func close() {}
-    func append(_ event: PendingEvent) throws -> Bool { try memory.append(event) }
+    func commit(_ events: [PendingEvent], session: SessionUpdate) throws -> Bool { try memory.commit(events, session: session) }
+    func session() -> SessionRecord? { memory.session() }
     func due(at time: Int64, limit: Int) -> [PendingEvent] { memory.due(at: time, limit: limit) }
     func find(_ ids: [String]) -> [PendingEvent] { memory.find(ids) }
     func apply(_ changes: [QueueChange]) { memory.apply(changes) }

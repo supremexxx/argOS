@@ -33,6 +33,26 @@ enum Formats {
         return bytes.count == length && bytes.allSatisfy(isLowerHex) && bytes.contains { $0 != 0x30 }
     }
 
+    /// The narrow formats of the three device fields.
+    static func isDeviceValue(_ text: String, field: String) -> Bool {
+        let bytes = Array(text.utf8)
+        func isLetterOrDigit(_ byte: UInt8) -> Bool { isDigit(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte) }
+        switch field {
+        case "os_name":
+            return ["Android", "iOS", "iPadOS", "macOS", "tvOS", "visionOS", "watchOS"].contains(where: text.isExactly)
+        case "os_version":
+            let parts = bytes.split(separator: UInt8(ascii: "."), omittingEmptySubsequences: false)
+            return (1...4).contains(parts.count) && parts.enumerated().allSatisfy { index, part in
+                (1...(index == 0 ? 4 : 6)).contains(part.count) && part.allSatisfy(isDigit)
+            }
+        case "model":
+            return (1...64).contains(bytes.count) && isLetterOrDigit(bytes[0])
+                && bytes.dropFirst().allSatisfy { isLetterOrDigit($0) || " ,._()+-".utf8.contains($0) }
+        default:
+            return false
+        }
+    }
+
     static func isAddress(_ text: String) -> Bool {
         let bytes = Array(text.utf8)
         return (3...18).contains(bytes.count) && bytes[0] == 0x30 && (bytes[1] | 0x20) == UInt8(ascii: "x") && bytes.dropFirst(2).allSatisfy(isHex)
