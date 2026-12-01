@@ -11,6 +11,7 @@ What exists today. The design baseline proposes further directories (`cli/`, `de
 | `protocol/` | Versioned JSON schemas, JavaScript reference contracts, OpenAPI description and fixtures |
 | `dashboard/` | React and TypeScript web interface |
 | `sdks/javascript/` | JavaScript SDK draft |
+| `sdks/swift/` | Swift SDK draft, a Swift package |
 | `ingestion/` | Node reference of the gateway, used for comparison only |
 | `tests/` | Cross-component tests: conformance, durability, ingestion, SDK, end to end |
 | `docs/` | Architecture, decision records and progress |

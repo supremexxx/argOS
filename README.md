@@ -20,8 +20,9 @@ What runs from source today, on SQLite and PostgreSQL:
 | [Dashboard](dashboard/README.md) (draft) | Sign-in, incident list and detail, triage |
 | `argos-retention` (Go) | Purge of expired raw events, finished jobs, deduplication receipts and aggregates |
 | [JavaScript SDK](sdks/javascript/README.md) (draft, Node and browser) | Error capture, filtering before a bounded local queue, delivery with retries |
+| [Swift SDK](sdks/swift/README.md) (draft, iOS) | Consent, log capture and filtering into a queue held in memory; no delivery yet |
 
-Not available yet, among others: published SDK packages, native SDKs, alerting, symbolication, metric queries, sessions, flows, OTLP and deployment packages.
+Not available yet, among others: published SDK packages, delivery from the Swift SDK, an Android SDK, alerting, symbolication, metric queries, sessions, flows, OTLP and deployment packages.
 
 All labels are redacted unless a project supplies a [privacy catalog](protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration), and grouping depends on it. Commands and their limits are described in the [Core documentation](core/README.md).
 
@@ -36,6 +37,8 @@ Run `npm run test:durability` for the native ACK storage contract. It uses Node 
 Run `npm run test:e2e` for the path from instance initialization through ingestion, the error worker and an authorized incident read, on SQLite and PostgreSQL, and for the comparison of the Go gateway with its JavaScript reference. It needs the Go version in `core/go.mod` with a C compiler, OpenSSL and the same PostgreSQL server tools.
 
 Run `npm run test:sdk` for the JavaScript SDK; it needs OpenSSL.
+
+Run `npm run test:swift` on macOS with Xcode for the [Swift SDK](sdks/swift/README.md#tests) on an iOS simulator.
 
 Run `npm run lint` for the JavaScript linter. See [contributing](CONTRIBUTING.md#development-standards) for the standards and [repository structure](docs/STRUCTURE.md) for the layout.
 

@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "event_id": "0000000a-0000-4000-8000-00000000000b",
+  "event_type": "log.entry",
+  "timestamp": "2026-12-01T10:00:00.250Z",
+  "severity": "info",
+  "application": {"id": "example.test", "release": "1.0", "build": "1", "platform": "ios", "environment": "test"},
+  "sdk": {"name": "argos.swift", "version": "0.0.0-development"},
+  "payload": {"category": "app", "message": "[redacted]"}
+}

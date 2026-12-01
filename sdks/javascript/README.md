@@ -64,6 +64,8 @@ const argos = createBrowserClient({
 
 Sessions, traces, metrics, flows, network capture, sampling, remote configuration, compression, overhead measurements, packaging and a React Native adapter. Each capture writes the queue synchronously.
 
+Against the [public SDK contract](../../protocol/contracts/v1/SDK.md): a client starts when created and has no explicit start, state or `isEnabled`.
+
 ## Tests
 
 From the repository root: `npm run test:sdk` (Node and browser bundle). `npm run test:e2e` also sends a report through the ingestion server and the worker.

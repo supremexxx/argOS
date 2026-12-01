@@ -29,7 +29,9 @@ A first [dashboard](dashboard/README.md) covers sign-in, the incident list and d
 
 ## LOT-04 progress
 
-SDK-017 has started with a Node draft of the [JavaScript SDK](sdks/javascript/README.md): consent, pre-persistence filtering, a bounded file queue, per-event delivery decisions and fatal error capture, exercised through the ingestion server and worker. A browser bundle with precompiled validators, a Web Storage queue and same-origin delivery is checked in Chromium. Cross-origin delivery is opt-in through an exact origin list on the ingestion server. Log capture and bounded breadcrumbs are included. Packaging, other browsers, other collectors and measurements remain open, as do the Android and Apple SDKs that the design orders first.
+SDK-017 has started with a Node draft of the [JavaScript SDK](sdks/javascript/README.md): consent, pre-persistence filtering, a bounded file queue, per-event delivery decisions and fatal error capture, exercised through the ingestion server and worker. A browser bundle with precompiled validators, a Web Storage queue and same-origin delivery is checked in Chromium. Cross-origin delivery is opt-in through an exact origin list on the ingestion server. Log capture and bounded breadcrumbs are included. Packaging, other browsers, other collectors and measurements remain open.
+
+SDK-001 has a draft [public contract](protocol/contracts/v1/SDK.md) and SDK-002 shared [vectors](protocol/fixtures/v1/sdk) for privacy filtering and delivery decisions, which `npm test` holds to the JavaScript reference. Following [ADR 0009](docs/adr/0009-sdk-order-and-conformance.md), a first [Swift SDK](sdks/swift/README.md) block covers consent, lifecycle, the privacy filter for errors and logs (SDK-008 on iOS) and the delivery decisions, tested on the iOS 27.2 simulator and macOS. It sends nothing yet. Swift persistence, transport, exceptions and test application come next, then the Android SDK on the same scope. No CI job runs the Swift tests.
 
 ## LOT-01 progress
 

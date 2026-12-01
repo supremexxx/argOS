@@ -16,6 +16,8 @@
     "test:e2e": "node --test tests/e2e/pipeline.test.mjs tests/e2e/parity.test.mjs",
     "test:sdk": "node --test tests/sdk/javascript.test.mjs tests/sdk/browser.test.mjs",
     "build:sdk": "node sdks/javascript/build.mjs",
+    "vectors:sdk": "node protocol/contracts/v1/sdk-vectors.mjs",
+    "test:swift": "cd sdks/swift && xcodebuild test -quiet -scheme Argos -destination \"${ARGOS_IOS_DESTINATION:-platform=iOS Simulator,name=iPhone 17,OS=latest}\"",
     "lint": "eslint ."
   },
   "dependencies": {

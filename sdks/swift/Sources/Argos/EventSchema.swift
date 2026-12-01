@@ -1,0 +1,67 @@
+// The part of `protocol/schemas/v1/telemetry-envelope.schema.json` that applies
+// to a filtered error or log event. The filter has already fixed which fields
+// exist; this checks their presence, types and formats.
+
+enum EventSchema {
+    private static let types: Set<String> = ["error.exception", "error.handled", "log.entry"]
+    private static let severities: Set<String> = ["debug", "info", "warning", "error", "fatal"]
+
+    static func accepts(_ event: JSONObject) -> Bool {
+        guard let type = event["event_type"]?.string, types.contains(where: type.isExactly),
+              text(event["schema_version"], Formats.isVersion),
+              text(event["event_id"], Formats.isUUID),
+              text(event["timestamp"], Formats.isUTCTimestamp),
+              optional(event["sequence"], { text($0, Formats.isUInt64) }),
+              optional(event["severity"], { text($0) { value in severities.contains(where: value.isExactly) } }),
+              optional(event["session_id"], { text($0, Formats.isUUID) }),
+              optional(event["trace_id"], { text($0) { Formats.isTraceID($0, length: 32) } }),
+              optional(event["span_id"], { text($0) { Formats.isTraceID($0, length: 16) } }),
+              named(event["application"], ["id", "release", "build", "platform", "environment"]),
+              named(event["sdk"], ["name", "version"]),
+              let payload = event["payload"]?.object else { return false }
+        if type == "log.entry" {
+            return event["severity"] != nil && text(payload["message"]) && text(payload["category"]) { !$0.isEmpty && $0.utf8.count <= 128 }
+        }
+        return error(payload, handled: type == "error.handled")
+    }
+
+    private static func error(_ payload: JSONObject, handled: Bool) -> Bool {
+        guard nonEmpty(payload["type"]), text(payload["message"]), case .bool(let marked)? = payload["handled"],
+              !handled || marked, frames(payload["frames"]), let causes = payload["causes"]?.array else { return false }
+        return causes.allSatisfy { cause in
+            guard let cause = cause.object else { return false }
+            return nonEmpty(cause["type"]) && optional(cause["message"], { text($0) }) && optional(cause["frames"], frames)
+        }
+    }
+
+    private static func frames(_ value: JSONValue?) -> Bool {
+        guard let frames = value?.array, frames.count <= 256 else { return false }
+        return frames.allSatisfy { frame in
+            guard let frame = frame.object else { return false }
+            let locations = ["function", "file", "module", "address", "raw"]
+            return locations.contains { frame[$0] != nil }
+                && locations.allSatisfy { optional(frame[$0], nonEmpty) }
+                && ["line", "column"].allSatisfy { optional(frame[$0], isIndex) }
+        }
+    }
+
+    private static func isIndex(_ value: JSONValue) -> Bool {
+        guard case .number(let number) = value else { return false }
+        return number >= 0 && number == number.rounded()
+    }
+
+    private static func named(_ value: JSONValue?, _ keys: [String]) -> Bool {
+        guard let object = value?.object else { return false }
+        return keys.allSatisfy { nonEmpty(object[$0]) }
+    }
+
+    private static func text(_ value: JSONValue?, _ check: (String) -> Bool = { _ in true }) -> Bool {
+        value?.string.map(check) ?? false
+    }
+
+    private static func nonEmpty(_ value: JSONValue?) -> Bool { text(value) { !$0.isEmpty } }
+
+    private static func optional(_ value: JSONValue?, _ check: (JSONValue) -> Bool) -> Bool {
+        value.map(check) ?? true
+    }
+}
