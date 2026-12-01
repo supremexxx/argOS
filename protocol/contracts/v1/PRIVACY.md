@@ -33,6 +33,10 @@ Device data is removed unless the catalog lists fields under `device`: any of `o
 
 Every other device field is removed. The model is text chosen by the manufacturer; a client that lies can put 64 such characters there, so enable it only for projects that want it.
 
+## Build identifiers
+
+A crash report names the build of each module, which symbolication needs and which changes with every version. They are redacted like any label unless the catalog holds `"build_ids": ["hex"]`, its only accepted value. A `payload.modules[].build_id` is then also kept when it is a UUID or 16 to 64 hexadecimal digits. Module names, functions and files stay listed by value. A client that lies can put 32 bytes of its choice there, so enable it only for projects that want it.
+
 ## Native ingestion configuration
 
 The ingestion server applies the redact-everything default unless `ARGOS_PRIVACY_CATALOG` names a UTF-8 JSON file. The file maps a lowercase project UUID to the same catalog object that `createPrivacyPolicy` accepts:
@@ -50,7 +54,7 @@ The ingestion server applies the redact-everything default unless `ARGOS_PRIVACY
 
 `catalogPaths` in `privacy.mjs` lists the accepted field paths. Free-form messages and raw stack text cannot be listed. The server reads the file once at startup and refuses to start on an unreadable file, a malformed entry or an unknown path. Restart it after a change. Replicas serving one project need the same file.
 
-Error grouping compares filtered values. Errors that differ only in unlisted type, frame or cause values share an incident, so list the values that must separate incidents, within the limit of 100 per path. Without a catalog, errors whose frames and causes have the same shape share one incident. A crash report with no listed function or file in its first thread gets an incident of its own.
+Error grouping compares filtered values. Errors that differ only in unlisted type, frame or cause values share an incident, so list the values that must separate incidents, within the limit of 100 per path. Without a catalog, errors whose frames and causes have the same shape share one incident. A crash report with no listed function or file in its first thread is grouped by the offsets in the modules whose name is listed under `payload.modules[].name` and `payload.threads[].frames[].module` and whose build identifier is kept; without any, it gets an incident of its own.
 
 A catalog change applies to events received afterwards. Stored events and their grouping are unchanged. The deduplication digest covers filtered content, so a retry that crosses a change to one of its values returns `id_conflict` and the stored original is kept.
 

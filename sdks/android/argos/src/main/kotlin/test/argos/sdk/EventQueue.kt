@@ -41,12 +41,15 @@ internal interface EventQueue {
     fun close()
 
     /**
-     * Adds the events and updates the session, all or nothing. False when an
-     * event cannot be held and was counted as lost.
+     * Adds the events, updates the session and writes the notes, all or nothing.
+     * False when an event cannot be held and was counted as lost.
      */
-    fun commit(events: List<PendingEvent>, session: SessionUpdate): Boolean
+    fun commit(events: List<PendingEvent>, session: SessionUpdate, notes: Map<String, String> = emptyMap()): Boolean
 
     fun session(): SessionRecord?
+
+    /** A value the client keeps with the queue. A purge forgets it. */
+    fun note(name: String): String?
 
     /** Events whose next attempt is due, oldest first. */
     fun due(time: Long, limit: Int): List<PendingEvent>
@@ -60,8 +63,9 @@ internal interface EventQueue {
     fun expire(time: Long)
 
     /**
-     * Discards every event and the session, opened or not. When it throws, they
-     * may remain and nothing may be delivered until a later purge succeeds.
+     * Discards every event, the session and the notes, opened or not. When it
+     * throws, they may remain and nothing may be delivered until a later purge
+     * succeeds.
      */
     fun purge()
 
@@ -82,12 +86,16 @@ internal class MemoryEventQueue(private val maximumBytes: Int = EventQueue.DEFAU
     private val counts = LinkedHashMap<String, Int>()
     private var bytes = 0
     private var stored: SessionRecord? = null
+    private val written = HashMap<String, String>()
 
     override fun session(): SessionRecord? = stored
 
-    override fun commit(events: List<PendingEvent>, session: SessionUpdate): Boolean {
+    override fun note(name: String): String? = written[name]
+
+    override fun commit(events: List<PendingEvent>, session: SessionUpdate, notes: Map<String, String>): Boolean {
         val held = events.map { add(it) }
         if (session is SessionUpdate.Save) stored = session.record
+        written.putAll(notes)
         return false !in held
     }
 
@@ -155,6 +163,7 @@ internal class MemoryEventQueue(private val maximumBytes: Int = EventQueue.DEFAU
         events.clear()
         bytes = 0
         stored = null
+        written.clear()
     }
 }
 

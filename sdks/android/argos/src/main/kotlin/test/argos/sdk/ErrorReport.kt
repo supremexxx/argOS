@@ -33,8 +33,10 @@ internal object ErrorReport {
         )
     }
 
+    private fun frames(error: Throwable, limit: Int): List<Map<String, Any>> = frames(error.stackTrace, limit)
+
     /** The declaring class as the module, with the method, file and line. */
-    private fun frames(error: Throwable, limit: Int): List<Map<String, Any>> = error.stackTrace.take(limit).map { element ->
+    fun frames(stack: Array<StackTraceElement>, limit: Int): List<Map<String, Any>> = stack.take(limit).map { element ->
         val frame = LinkedHashMap<String, Any>()
         if (element.className.isNotEmpty()) frame["module"] = element.className
         if (element.methodName.isNotEmpty()) frame["function"] = element.methodName

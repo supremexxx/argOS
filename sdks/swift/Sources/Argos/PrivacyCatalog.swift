@@ -11,7 +11,8 @@ struct PrivacyCatalog: Sendable {
         var allowed: [String: Set<[UInt8]>] = [:]
         for (path, labels) in values {
             guard labels.count <= Self.valuesPerPath, labels.allSatisfy({ $0.utf8.count <= Self.bytesPerValue }),
-                  path != "device" || labels.allSatisfy({ label in DeviceContext.fields.contains(where: label.isExactly) }) else {
+                  path != "device" || labels.allSatisfy({ label in DeviceContext.fields.contains(where: label.isExactly) }),
+                  path != "build_ids" || labels.allSatisfy({ $0.isExactly("hex") }) else {
                 throw ArgosConfigurationError.invalidCatalog(path: path)
             }
             allowed[path] = Set(labels.map { Array($0.utf8) })

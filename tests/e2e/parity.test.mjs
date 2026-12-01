@@ -34,6 +34,7 @@ const events = examples.map(example => ({
 
 const unusual = "é\u2028\u2029😀 \"quoted\" \\ \b\f\n\r\t\u0001\u001f\u007f <>&";
 const replacements = [
+  "0123456789abcdef0123456789abcdef01234567", "E2C1B7A4-0B1D-3C4E-9F00-0123456789AB",
   null, "", "x", "unlisted", unusual, "[redacted]", "/items/1?q=1#f", "//host", "/a b", "/a\u00a0b", "0x1F", "0xzz", "GET", "PATCH", "get", "high", "ok", "ended",
   "y".repeat(129), "2026-12-31T23:59:60Z", "2024-02-29T00:00:00.1234567+00:00", "2026-02-29T00:00:00Z", "1969-12-31T23:59:59.999999Z", "2026-01-01t00:00:00z", "1.7", "00000000000000000000000000000000",
   0, -0.0, 1, -1, 0.1, 1.5, 100, 599, 600, 1e-7, 1e21, 1.2345678901234567e300, 9007199254740992, 5e-324,
@@ -78,7 +79,8 @@ function catalog() {
   const strings = value => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
   const allowed = [...new Set([...values, ...events.flatMap(strings)])].filter(value => Buffer.byteLength(value) <= 128).slice(0, 100);
   // "device" lists the fields a project keeps rather than values.
-  return Object.fromEntries(catalogPaths.map(path => [path, path === "device" ? ["os_name", "os_version", "model"] : allowed]));
+  const fields = { device: ["os_name", "os_version", "model"], build_ids: ["hex"] };
+  return Object.fromEntries(catalogPaths.map(path => [path, fields[path] ?? allowed]));
 }
 
 const batch = (...items) => ({ ...base, envelope_id: uuid(), events: items });

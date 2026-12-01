@@ -57,7 +57,7 @@ final class SQLiteEventQueue: EventQueue {
         database = nil
     }
 
-    func commit(_ events: [PendingEvent], session: SessionUpdate) throws -> Bool {
+    func commit(_ events: [PendingEvent], session: SessionUpdate, notes: [String: String]) throws -> Bool {
         var held = true
         try recovering {
             try transaction {
@@ -71,6 +71,9 @@ final class SQLiteEventQueue: EventQueue {
                     try insert(event, after: &total)
                 }
                 if case .save(let record) = session { try store(record) }
+                for (name, value) in notes {
+                    try run("INSERT OR REPLACE INTO notes (name, value) VALUES (?, ?)", [.text(name), .text(value)])
+                }
             }
         }
         try reload()
@@ -102,6 +105,12 @@ final class SQLiteEventQueue: EventQueue {
             .text(record.id), .integer(record.lastActivity), record.backgroundSince.map { .integer($0) } ?? .null,
             .integer(record.crashed ? 1 : 0)
         ])
+    }
+
+    func note(_ name: String) throws -> String? {
+        try recovering {
+            try rows("SELECT value FROM notes WHERE name = ?", [.text(name)]) { $0.text(0) }.first
+        }
     }
 
     func session() throws -> SessionRecord? {
@@ -195,6 +204,7 @@ final class SQLiteEventQueue: EventQueue {
         try transaction {
             try run("DELETE FROM events")
             try run("DELETE FROM session")
+            try run("DELETE FROM notes")
         }
         try run("PRAGMA wal_checkpoint(TRUNCATE)")
         try reload()
@@ -251,6 +261,7 @@ final class SQLiteEventQueue: EventQueue {
                 """)
             try run("CREATE TABLE IF NOT EXISTS losses (reason TEXT PRIMARY KEY, count INTEGER NOT NULL)")
             try run("CREATE TABLE IF NOT EXISTS session (id TEXT NOT NULL, last_activity INTEGER NOT NULL, background_since INTEGER, crashed INTEGER NOT NULL)")
+            try run("CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
             try reload()
         } catch {
             close()

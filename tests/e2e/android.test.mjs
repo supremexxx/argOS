@@ -58,6 +58,17 @@ async function waitFor(read, what) {
 
 const kill = () => { adb("shell", "am", "force-stop", bundle); };
 
+const alive = () => { try { return adb("shell", "pidof", bundle).trim() !== ""; } catch { return false; } };
+
+// Waits for the app to end by itself, then for the system to record it.
+async function died(meanwhile = () => {}) {
+  await waitFor(() => {
+    if (!alive()) return true;
+    meanwhile();
+  }, "death");
+  await delay(3000);
+}
+
 deviceScenarios({
   name: "Android",
   sdk: "argos.kotlin",
@@ -67,7 +78,10 @@ deviceScenarios({
     "application.id": ["argos.testlab"], "application.platform": ["android"], "sdk.name": ["argos.kotlin"],
     "payload.type": [bundle + ".CheckoutError", bundle + ".TestLabException"],
     "payload.frames[].module": [bundle + ".Lab"], "payload.frames[].function": ["checkout"], "payload.frames[].file": ["Lab.kt"],
-    "payload.category": ["checkout"]
+    "payload.category": ["checkout", "hang", "native", "anr"], "payload.source": ["watchdog", "exit_info"],
+    "payload.threads[].id": ["main", "faulting"], "payload.threads[].frames[].module": [bundle + ".Lab", "libc.so"],
+    "payload.threads[].frames[].function": ["block"], "payload.threads[].frames[].file": ["Lab.kt"],
+    "payload.modules[].name": ["libc.so"], "build_ids": ["hex"]
   },
   async prepare() {
     serial = emulator();
@@ -101,6 +115,47 @@ deviceScenarios({
     // The system may still show its dialog for the dead process.
     kill();
     return report;
+  },
+  // Android records why a process died from version 11.
+  diagnoses() { return Number(adb("shell", "getprop", "ro.build.version.sdk").trim()) >= 30; },
+  async crashNatively(settings) {
+    start(settings);
+    await died();
+  },
+  // The system ends an app that leaves an input unanswered, when it shows no dialog.
+  async freeze(settings) {
+    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1");
+    try {
+      start(settings);
+      await delay(3000);
+      await died(() => adb("shell", "input", "tap", "200", "400"));
+    } finally {
+      adb("shell", "settings", "delete", "global", "hide_error_dialogs");
+    }
+  },
+  async checkHangs(events, issuesOf) {
+    const blocked = events.filter(event => event.payload.threads[0].frames.some(frame => frame.function === "block"));
+    assert.ok(blocked.length >= 2, "the blocked frame");
+    assert.equal(new Set(await issuesOf(blocked)).size, 1, "one incident for the same block");
+  },
+  async checkSystemReports(native, frozen, issuesOf) {
+    // Without names, a native crash is grouped by where its frames sit in the listed
+    // libraries. The system does not unwind the managed frames of this provoked crash
+    // equally each time, so two crashes may differ there.
+    const places = native.map(event => JSON.stringify(event.payload.threads[0].frames.filter(frame => frame.module === "libc.so")));
+    const issues = await issuesOf(native);
+    for (const [index, place] of places.entries()) {
+      for (const [other, otherPlace] of places.entries()) assert.equal(issues[index] === issues[other], place === otherPlace, "one incident for the same places");
+    }
+    for (const event of native) {
+      assert.deepEqual([event.severity, event.payload.source, event.payload.confidence, event.payload.threads[0].id], ["fatal", "exit_info", "high", "faulting"]);
+      assert.ok(event.payload.threads[0].frames.some(frame => frame.module === "libc.so" && /^0x[0-9a-f]+$/.test(frame.address)));
+      const library = event.payload.modules.find(module => module.name === "libc.so");
+      assert.match(library.build_id, /^[0-9a-f]{16,64}$/);
+    }
+    const [anr] = frozen;
+    assert.deepEqual([anr.severity, anr.payload.source, anr.payload.threads[0].id], ["error", "exit_info", "main"]);
+    assert.ok(anr.payload.threads[0].frames.some(frame => frame.function === "block" && frame.file === "Lab.kt"));
   },
   background() { adb("shell", "input", "keyevent", "KEYCODE_HOME"); },
   foreground() { adb("shell", "am", "start", "-n", bundle + "/.MainActivity"); },

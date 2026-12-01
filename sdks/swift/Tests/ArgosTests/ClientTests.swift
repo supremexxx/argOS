@@ -23,7 +23,8 @@ private final class Disk: EventQueue, @unchecked Sendable {
     func open() {}
     func close() {}
     func session() -> SessionRecord? { nil }
-    func commit(_ added: [PendingEvent], session: SessionUpdate) throws -> Bool {
+    func note(_ name: String) -> String? { nil }
+    func commit(_ added: [PendingEvent], session: SessionUpdate, notes: [String: String]) throws -> Bool {
         try lock.withLock {
             if broken { throw Failure() }
             events.append(contentsOf: added.map(\.body))

@@ -16,6 +16,13 @@ internal object Formats {
     /** `1.0`, `1.7`, `1.12`, without a leading zero in the minor number. */
     fun isVersion(text: String): Boolean = version.matches(text)
 
+    private val buildId = Regex(
+        "[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{16,64}",
+    )
+
+    /** A UUID, or 16 to 64 hexadecimal digits. */
+    fun isBuildId(text: String): Boolean = buildId.matches(text)
+
     private val systems = setOf("Android", "iOS", "iPadOS", "macOS", "tvOS", "visionOS", "watchOS")
     private val systemVersion = Regex("[0-9]{1,4}(\\.[0-9]{1,6}){0,3}")
     private val model = Regex("[A-Za-z0-9][A-Za-z0-9 ,._()+-]{0,63}")

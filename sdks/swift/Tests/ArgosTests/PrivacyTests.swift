@@ -14,7 +14,7 @@ private func catalog(_ value: JSONValue?) throws -> PrivacyCatalog {
     @Test func vectorsAreAllRead() {
         let cases = Vectors.cases("privacy.json")
         #expect(cases.count >= 120)
-        #expect(cases.allSatisfy { ["error", "log", "session", "lifecycle", "navigation"].contains($0["family"]?.string ?? "") })
+        #expect(cases.allSatisfy { ["error", "crash", "log", "session", "lifecycle", "navigation"].contains($0["family"]?.string ?? "") })
     }
 
     @Test(arguments: Vectors.cases("privacy.json"))

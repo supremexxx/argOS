@@ -34,7 +34,7 @@ internal object VectorRunner {
         assertTrue("every case is read", cases.size >= 120)
         for (case in cases) {
             val name = case["name"] as String
-            assertTrue(name, case["family"] in listOf("error", "log", "session", "lifecycle", "navigation"))
+            assertTrue(name, case["family"] in listOf("error", "crash", "log", "session", "lifecycle", "navigation"))
             val catalog = PrivacyCatalog(
                 (case["catalog"] as Fields).entries.associate { (path, labels) ->
                     path as String to (labels as List<*>).map { it as String }
@@ -193,6 +193,18 @@ internal object QueueContract {
         queue.purge()
         queue.open()
         assertNull(queue.session())
+    }
+
+    fun keepsNotesUntilAPurge(queue: EventQueue) {
+        assertNull(queue.note("consent_since"))
+        queue.commit(listOf(queued(1)), SessionUpdate.Keep, mapOf("consent_since" to "5", "diagnostics_through" to "6"))
+        queue.commit(emptyList(), SessionUpdate.Keep, mapOf("diagnostics_through" to "7"))
+        queue.close()
+        queue.open()
+        assertEquals("5" to "7", queue.note("consent_since") to queue.note("diagnostics_through"))
+        queue.purge()
+        queue.open()
+        assertNull(queue.note("consent_since"))
     }
 
     fun limitsAndExpires(queue: EventQueue) {

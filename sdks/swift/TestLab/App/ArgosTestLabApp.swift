@@ -28,7 +28,9 @@ struct LabView: View {
                         summary = lab.summary()
                     }
                 }
+                Button("Block the main thread") { act { lab.block() } }
                 Button("Raise an uncaught exception", role: .destructive) { lab.raise() }
+                Button("Crash with a Swift trap", role: .destructive) { lab.trap() }
             }
             Section("Status") {
                 Text(summary).font(.system(.footnote, design: .monospaced))
@@ -45,6 +47,7 @@ struct LabView: View {
         }
     }
 
+    @MainActor
     private func act(_ action: () -> Void) {
         action()
         summary = lab.summary()

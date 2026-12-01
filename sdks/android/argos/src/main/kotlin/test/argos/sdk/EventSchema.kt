@@ -10,8 +10,10 @@ internal object EventSchema {
         "session.heartbeat" to setOf("active", "background", "resumed", "unknown"),
         "session.end" to setOf("ended", "crashed", "unknown"),
     )
+    private val crashes = setOf("crash.fatal", "crash.native", "crash.anr", "crash.hang", "crash.termination")
+    private val confidences = setOf("low", "medium", "high")
     private val types = setOf("error.exception", "error.handled", "log.entry", "navigation.screen") +
-        sessionStates.keys + setOf("lifecycle.foreground", "lifecycle.background")
+        sessionStates.keys + setOf("lifecycle.foreground", "lifecycle.background") + crashes
     private val severities = setOf("debug", "info", "warning", "error", "fatal")
     private val locations = listOf("function", "file", "module", "address", "raw")
 
@@ -39,8 +41,18 @@ internal object EventSchema {
         }
         if (type.startsWith("lifecycle.")) return payload["transition"] == type.removePrefix("lifecycle.")
         if (type == "navigation.screen") return text(payload["screen"], ::isName)
+        if (type in crashes) return crash(payload)
         return error(payload, type == "error.handled")
     }
+
+    private fun crash(payload: Map<*, *>): Boolean =
+        nonEmpty(payload["category"]) && nonEmpty(payload["source"]) && payload["confidence"] in confidences &&
+            optional(payload, "threads") { threads ->
+                threads is List<*> && threads.all { it is Map<*, *> && nonEmpty(it["id"]) && optional(it, "frames", ::frames) }
+            } &&
+            optional(payload, "modules") { modules ->
+                modules is List<*> && modules.all { it is Map<*, *> && nonEmpty(it["name"]) && optional(it, "build_id", ::nonEmpty) }
+            }
 
     private fun error(payload: Map<*, *>, handled: Boolean): Boolean {
         val marked = payload["handled"] as? Boolean ?: return false

@@ -69,8 +69,10 @@ any state --shutdown--> stopped
 | device context | Defaults to false |
 | lifecycle tracking, automatic sessions | Default to true |
 | session timeout | Thirty minutes in the background; from one second to a year |
+| system diagnostics, hang detection | Default to false |
+| hang threshold | Five seconds; from a quarter of a second to ten minutes |
 
-The application fields, the SDK name and version, the default log category `app`, the session end reasons and, with lifecycle tracking, the breadcrumbs `app.foreground` and `app.background` are build constants: the SDK lists them in its catalog itself. The server filters again with its own catalog, so a value must be listed on both sides. An invalid configuration is reported when the client is created.
+The application fields, the SDK name and version, the default log category `app`, the session end reasons and, with lifecycle tracking, the breadcrumbs `app.foreground` and `app.background` are build constants: the SDK lists them in its catalog itself. With system diagnostics or hang detection, so are the [crash categories, sources and thread names](#crashes-and-hangs) it writes, and it allows build identifiers. The server filters again with its own catalog, so a value must be listed on both sides. An invalid configuration is reported when the client is created.
 
 ## Events
 
@@ -100,11 +102,30 @@ The rules are the state machine of [`sessions.mjs`](sessions.mjs); this is their
 | `startSession`, `endSession`, `shutdown` | `session.end` `ended`/`manual` or `shutdown`; `session.start` |
 
 - Every event captured during a session carries its ID. The ID is a random UUID.
-- A session is `crashed` only when an uncaught error was saved during it.
+- A session is `crashed` only when an uncaught error was saved during it, or when the system later confirms that its process died of a crash or of not responding.
 - Without automatic sessions, nothing starts or expires a session by itself.
 - The session is kept with the queue, so that it survives the process, and is forgotten without a report when consent is withdrawn.
 - A heartbeat is sent at transitions only, never on a timer.
 - On entering the background the SDK tries to deliver, without guarantee.
+
+## Crashes and hangs
+
+A system diagnostic and an estimate made by the SDK are never presented as the same thing. Neither is collected unless asked for.
+
+| Report | `category` | `source` | `confidence` | `severity` |
+|---|---|---|---|---|
+| `crash.native` recorded by the system | `native` | `exit_info`, `metrickit` | `high` | `fatal` |
+| `crash.anr` recorded by the system | `anr` | `exit_info` | `high` | `error` |
+| `crash.hang` recorded by the system | `hang` | `metrickit` | `high` | `warning` |
+| `crash.hang` noticed by a watchdog | `hang` | `watchdog` | `medium` | `warning` |
+| `crash.termination` of a visible application | `termination` | `exit_info` | `medium`, as its cause may be ordinary | `error` |
+
+- The first thread is the faulting one, `faulting`, or the blocked one, `main`. A report may have no thread.
+- A frame of native code holds its module and its offset in that module, and the module lists the identifier of its build when the system gives one.
+- Messages, descriptions, reasons, registers and memory are never read.
+- A system report describes an earlier moment. It carries its own time, no context of the current run, and the session of the dead process only when the system gives it.
+- Nothing the system gathered from before collection began is reported, and each report is queued once.
+- A watchdog reports one hang for each period without an answer, while the application is in the foreground and no debugger is attached. It must see every period of six fifths of the threshold.
 
 ## Local queue and delivery
 

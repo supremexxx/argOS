@@ -7,10 +7,14 @@ enum EventSchema {
         "session.start": ["started"], "session.heartbeat": ["active", "background", "resumed", "unknown"],
         "session.end": ["ended", "crashed", "unknown"]
     ]
-    private static let types: Set<String> = [
+    private static let types = crashes.union([
         "error.exception", "error.handled", "log.entry", "session.start", "session.heartbeat", "session.end",
         "lifecycle.foreground", "lifecycle.background", "navigation.screen"
+    ])
+    private static let crashes: Set<String> = [
+        "crash.fatal", "crash.native", "crash.anr", "crash.hang", "crash.termination"
     ]
+    private static let confidences = ["low", "medium", "high"]
     private static let severities: Set<String> = ["debug", "info", "warning", "error", "fatal"]
 
     static func accepts(_ event: JSONObject) -> Bool {
@@ -37,7 +41,25 @@ enum EventSchema {
             return text(payload["transition"]) { $0.isExactly(String(type.dropFirst("lifecycle.".count))) }
         }
         if type == "navigation.screen" { return text(payload["screen"], isName) }
+        if crashes.contains(where: type.isExactly) { return crash(payload) }
         return error(payload, handled: type == "error.handled")
+    }
+
+    private static func crash(_ payload: JSONObject) -> Bool {
+        nonEmpty(payload["category"]) && nonEmpty(payload["source"])
+            && text(payload["confidence"]) { value in confidences.contains(where: value.isExactly) }
+            && optional(payload["threads"]) { threads in
+                threads.array?.allSatisfy { thread in
+                    guard let thread = thread.object else { return false }
+                    return nonEmpty(thread["id"]) && optional(thread["frames"], frames)
+                } == true
+            }
+            && optional(payload["modules"]) { modules in
+                modules.array?.allSatisfy { module in
+                    guard let module = module.object else { return false }
+                    return nonEmpty(module["name"]) && optional(module["build_id"], { nonEmpty($0) })
+                } == true
+            }
     }
 
     private static func error(_ payload: JSONObject, handled: Bool) -> Bool {

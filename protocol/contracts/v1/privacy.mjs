@@ -31,6 +31,10 @@ const common = {
 };
 const methods = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT"]);
 const attributeKeys = ["phase", "source", "reason"];
+// A project that lists "hex" under "build_ids" keeps any well formed build
+// identifier: a UUID, or 16 to 64 hexadecimal digits.
+const buildIdPath = "payload.modules[].build_id";
+const buildId = /^(?:[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{16,64})$/;
 // Device context is off unless the catalog lists a field under "device". Its
 // values are open sets, so each one is held to a narrow format instead.
 const deviceFields = {
@@ -54,7 +58,8 @@ export const catalogPaths = Object.freeze([...new Set([
   ...Object.values(families).flatMap(payload => pathsOf(payload, "payload")),
   ...attributeKeys.map(key => "attributes." + key),
   "breadcrumbs[].name",
-  "device"
+  "device",
+  "build_ids"
 ])]);
 
 // Catalogs come from trusted local build metadata or server configuration.
@@ -64,7 +69,8 @@ export function createPrivacyPolicy(catalog = {}) {
   for (const [path, values] of Object.entries(catalog)) {
     if (!Array.isArray(values) || values.length > 100 ||
         !values.every(v => typeof v === "string" && utf8Length(v) <= 128) ||
-        (path === "device" && !values.every(v => Object.hasOwn(deviceFields, v)))) {
+        (path === "device" && !values.every(v => Object.hasOwn(deviceFields, v))) ||
+        (path === "build_ids" && !values.every(v => v === "hex"))) {
       throw new TypeError("invalid_privacy_catalog");
     }
     allowed.set(path, new Set(values));
@@ -118,7 +124,8 @@ export function filterForPersistence(event, policy = defaults) {
       const route = input.split(/[?#]/, 1)[0];
       return /^\/(?!\/)[^?#\\\s]*$/.test(route) && policy.allows(path, route) ? route : "/[redacted]";
     }
-    return policy.allows(path, input) ? input : marker;
+    if (policy.allows(path, input)) return input;
+    return path === buildIdPath && policy.allows("build_ids", "hex") && buildId.test(input) ? input : marker;
   }
 
   try {

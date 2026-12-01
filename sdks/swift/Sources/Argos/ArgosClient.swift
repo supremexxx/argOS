@@ -20,6 +20,9 @@ public final class ArgosClient: @unchecked Sendable {
     private let tracksLifecycle: Bool
     private let observesLifecycle: Bool
     private let sessionRules: SessionMachine.Rules
+    private let diagnostics: (any DiagnosticSource)?
+    /// Nil when the main thread is not watched.
+    private let hangThreshold: TimeInterval?
     private let now: @Sendable () -> Date
     private let makeID: @Sendable () -> UUID
     private let random: @Sendable () -> Double
@@ -44,6 +47,8 @@ public final class ArgosClient: @unchecked Sendable {
     private var delivery: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
     private var observer: LifecycleObserver?
+    private var watchdog: Watchdog?
+    private var followsDiagnostics = false
     /// Where the application is, followed even without consent as it is not
     /// collected then.
     private var inForeground = false
@@ -57,6 +62,11 @@ public final class ArgosClient: @unchecked Sendable {
 
     private static let breadcrumbLimit = 100
     private static let lifecycleBreadcrumbs = ["app.foreground", "app.background"]
+    private static let consentNote = "consent_since"
+    private static let reportedNote = "diagnostics_seen"
+    private static let hangPatience: TimeInterval = 1
+    /// How many delivered diagnostics are remembered.
+    static let reportedLimit = 128
 
     /// What an event takes from the client when its capture begins.
     private struct Context {
@@ -76,21 +86,32 @@ public final class ArgosClient: @unchecked Sendable {
     /// Reports an invalid configuration. Nothing is read or written until `start`.
     public convenience init(configuration: ArgosConfiguration) throws {
         guard let settings = configuration.destination else {
-            try self.init(configuration: configuration, queue: MemoryEventQueue(), observesLifecycle: true)
+            try self.init(configuration: configuration, queue: MemoryEventQueue(), observesLifecycle: true,
+                          diagnostics: Self.systemDiagnostics(configuration), watchesMainThread: true)
             return
         }
         let destination = try Destination(settings)
         let directory = try QueueDirectory(claiming: QueueDirectory.standard(origin: destination.origin, application: configuration.application))
         try self.init(configuration: configuration, queue: SQLiteEventQueue(directory: directory.url),
                       transport: HTTPSTransport(destination: destination), directory: directory,
-                      flushInterval: Double(Delivery.flushMilliseconds) / 1000, observesLifecycle: true)
+                      flushInterval: Double(Delivery.flushMilliseconds) / 1000, observesLifecycle: true,
+                      diagnostics: Self.systemDiagnostics(configuration), watchesMainThread: true)
+    }
+
+    private static func systemDiagnostics(_ configuration: ArgosConfiguration) -> (any DiagnosticSource)? {
+        #if os(iOS)
+        configuration.captureSystemDiagnostics ? MetricKitSource.system() : nil
+        #else
+        nil
+        #endif
     }
 
     /// A zero `flushInterval` leaves delivery to explicit calls of `flush`.
     init(configuration: ArgosConfiguration, queue: any EventQueue, transport: (any Transport)? = nil,
          directory: QueueDirectory? = nil, flushInterval: TimeInterval = 0, observesLifecycle: Bool = false,
          now: @escaping @Sendable () -> Date = { Date() }, makeID: @escaping @Sendable () -> UUID = { UUID() },
-         random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) }) throws {
+         random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) },
+         diagnostics: (any DiagnosticSource)? = nil, watchesMainThread: Bool = false) throws {
         var vocabulary = configuration.catalog
         func allow(_ path: String, _ value: String) {
             var values = vocabulary[path] ?? []
@@ -110,10 +131,23 @@ public final class ArgosClient: @unchecked Sendable {
         SessionMachine.endReasons.forEach { allow("payload.end_reason", $0) }
         if configuration.trackLifecycle { Self.lifecycleBreadcrumbs.forEach { allow("breadcrumbs[].name", $0) } }
         if configuration.deviceContext { DeviceContext.fields.forEach { allow("device", $0) } }
+        // What the SDK itself writes in a crash report.
+        if configuration.captureSystemDiagnostics || configuration.detectHangs {
+            ["native", "hang"].forEach { allow("payload.category", $0) }
+            ["metrickit", "watchdog"].forEach { allow("payload.source", $0) }
+            ["main", "faulting"].forEach { allow("payload.threads[].id", $0) }
+            // Identifiers read from the binaries by the system.
+            allow("build_ids", "hex")
+        }
         catalog = try PrivacyCatalog(vocabulary)
         guard configuration.sessionTimeout >= 1, configuration.sessionTimeout <= 366 * 24 * 3600 else {
             throw ArgosConfigurationError.invalidSessionTimeout
         }
+        guard configuration.hangThreshold >= 0.25, configuration.hangThreshold <= 600 else {
+            throw ArgosConfigurationError.invalidHangThreshold
+        }
+        self.diagnostics = configuration.captureSystemDiagnostics ? diagnostics : nil
+        hangThreshold = configuration.detectHangs && watchesMainThread ? configuration.hangThreshold : nil
         sessionRules = SessionMachine.Rules(automatic: configuration.automaticSessions,
                                             timeout: Int64(configuration.sessionTimeout * 1000))
         sendsDeviceContext = configuration.deviceContext
@@ -133,6 +167,8 @@ public final class ArgosClient: @unchecked Sendable {
 
     deinit {
         observer?.stop()
+        watchdog?.stop()
+        diagnostics?.stop()
         ticker?.cancel()
         transport?.invalidate()
     }
@@ -152,7 +188,14 @@ public final class ArgosClient: @unchecked Sendable {
         }
         guard started else { return }
         if capturesUncaught { UncaughtExceptions.observe(self) }
-        if observesLifecycle, tracksLifecycle {
+        if let hangThreshold {
+            let created = watchMainThread(hangThreshold)
+            lock.withLock {
+                if phase == .started { watchdog = created } else { created.stop() }
+            }
+        }
+        // Sessions follow the application, and so does the detection of hangs.
+        if observesLifecycle, tracksLifecycle || hangThreshold != nil {
             // Outside the lock, as the observer reports the current state at once.
             let created = LifecycleObserver(client: self)
             lock.withLock {
@@ -171,6 +214,9 @@ public final class ArgosClient: @unchecked Sendable {
             phase = .stopped
             observer?.stop()
             observer = nil
+            watchdog?.stop()
+            watchdog = nil
+            unfollowDiagnostics()
             delivery?.cancel()
             ticker?.cancel()
             queue.close()
@@ -194,6 +240,7 @@ public final class ArgosClient: @unchecked Sendable {
                 return
             }
             consentEpoch += 1
+            unfollowDiagnostics()
             delivery?.cancel()
             sessions = nil
             breadcrumbs.removeAll()
@@ -282,8 +329,87 @@ public final class ArgosClient: @unchecked Sendable {
     private func beginSessions() {
         guard collecting, sessions == nil, ready(), let stored = write({ try queue.session() }) else { return }
         sessions = SessionState(session: stored)
+        followDiagnostics()
         drive(.launch)
         enterForeground()
+    }
+
+    // MARK: - System diagnostics and hangs
+
+    /// Notes when collection began, so that nothing older is ever reported, then
+    /// asks for the system's reports: without consent, one would be lost. The
+    /// lock is held.
+    private func followDiagnostics() {
+        guard let diagnostics, !followsDiagnostics else { return }
+        if write({ try queue.note(Self.consentNote) == nil }) == true {
+            _ = write {
+                try queue.commit([], session: .keep, notes: [Self.consentNote: String(Self.milliseconds(now()))])
+            }
+        }
+        followsDiagnostics = true
+        diagnostics.start { [weak self] found in self?.receive(found) }
+    }
+
+    /// The lock is held.
+    private func unfollowDiagnostics() {
+        guard followsDiagnostics else { return }
+        followsDiagnostics = false
+        diagnostics?.stop()
+    }
+
+    /// Queues what the system reports, once each, and nothing gathered from
+    /// before consent was given. A report describes an earlier moment: nothing of
+    /// the present session joins it.
+    private func receive(_ found: [SystemDiagnostic]) {
+        lock.withLock {
+            guard collecting, ready(),
+                  let since = write({ try queue.note(Self.consentNote) }).flatMap({ $0 }).flatMap({ Int64($0) }),
+                  let noted = write({ try queue.note(Self.reportedNote) ?? "" }) else { return }
+            var seen = noted.split(separator: " ").map(String.init)
+            for diagnostic in found
+            where Self.milliseconds(diagnostic.begin) >= since && !seen.contains(diagnostic.fingerprint) {
+                let current = context()
+                let around = Context(epoch: current.epoch, sessionID: nil, breadcrumbs: [], attributes: [:],
+                                     device: current.device)
+                let event = build(around, at: diagnostic.end, queuedAt: Self.milliseconds(now())) { event in
+                    Self.fill(&event, with: diagnostic.report)
+                }?.event
+                seen.append(diagnostic.fingerprint)
+                seen.removeFirst(max(0, seen.count - Self.reportedLimit))
+                guard write({
+                    try queue.commit(event.map { [$0] } ?? [], session: .keep,
+                                     notes: [Self.reportedNote: seen.joined(separator: " ")])
+                }) != nil else { return }
+            }
+        }
+    }
+
+    private static func fill(_ event: inout JSONObject, with report: CrashReport) -> String {
+        event.append("severity", .string(report.severity.rawValue))
+        event.append("payload", .object(report.payload))
+        return report.type
+    }
+
+    private func watchMainThread(_ threshold: TimeInterval) -> Watchdog {
+        let created = Watchdog(threshold: threshold, post: { DispatchQueue.main.async(execute: $0) }) { [weak self] in
+            // A debugger stops threads, and a background application is idle.
+            guard let self, !Watchdog.isDebugged, !self.isAway else { return }
+            self.captureHang()
+        }
+        created.start()
+        return created
+    }
+
+    /// True when the application is known to be in the background, or when the
+    /// client is too busy to tell.
+    private var isAway: Bool { locked(Self.hangPatience, { observesLifecycle && !inForeground }) ?? true }
+
+    /// Records that the main thread is not answering.
+    func captureHang() {
+        capture(patience: Self.hangPatience) { event in
+            Self.fill(&event, with: CrashReport(type: "crash.hang", severity: .warning, category: "hang",
+                                                source: "watchdog", confidence: "medium"))
+        }
     }
 
     /// Applies one input to the session and records what it reports, together.

@@ -58,6 +58,17 @@ public data class ArgosConfiguration(
      */
     val automaticSessions: Boolean = true,
     val sessionTimeoutMilliseconds: Long = 30 * 60 * 1000L,
+    /**
+     * Reports the native crashes, unresponsiveness and terminations that Android
+     * recorded, from Android 11, at the next start.
+     */
+    val captureSystemDiagnostics: Boolean = false,
+    /**
+     * Reports, as an estimate, a main thread that does not answer for
+     * [hangThresholdMilliseconds], with its stack.
+     */
+    val detectHangs: Boolean = false,
+    val hangThresholdMilliseconds: Long = 5000,
 )
 
 /** The attribute names the protocol allows. */
@@ -87,5 +98,8 @@ public class ArgosConfigurationException(
 
         /** The session timeout is not from one second to a year. */
         INVALID_SESSION_TIMEOUT,
+
+        /** The hang threshold is not from a quarter of a second to ten minutes. */
+        INVALID_HANG_THRESHOLD,
     }
 }

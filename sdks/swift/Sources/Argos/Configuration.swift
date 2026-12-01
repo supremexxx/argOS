@@ -60,11 +60,18 @@ public struct ArgosConfiguration: Sendable {
     /// in the background. Without it, only `startSession` starts one.
     public var automaticSessions: Bool
     public var sessionTimeout: TimeInterval
+    /// Reports the crashes and hangs that MetricKit delivers, when it does.
+    public var captureSystemDiagnostics: Bool
+    /// Reports, as an estimate and without a stack, a main thread that does not
+    /// answer for `hangThreshold`.
+    public var detectHangs: Bool
+    public var hangThreshold: TimeInterval
 
     public init(application: ArgosApplication, catalog: [String: [String]] = [:], consent: Bool = false,
                 destination: ArgosDestination? = nil, captureUncaughtExceptions: Bool = false,
                 deviceContext: Bool = false, trackLifecycle: Bool = true, automaticSessions: Bool = true,
-                sessionTimeout: TimeInterval = 30 * 60) {
+                sessionTimeout: TimeInterval = 30 * 60, captureSystemDiagnostics: Bool = false,
+                detectHangs: Bool = false, hangThreshold: TimeInterval = 5) {
         self.application = application
         self.catalog = catalog
         self.consent = consent
@@ -74,6 +81,9 @@ public struct ArgosConfiguration: Sendable {
         self.trackLifecycle = trackLifecycle
         self.automaticSessions = automaticSessions
         self.sessionTimeout = sessionTimeout
+        self.captureSystemDiagnostics = captureSystemDiagnostics
+        self.detectHangs = detectHangs
+        self.hangThreshold = hangThreshold
     }
 }
 
@@ -93,6 +103,8 @@ public enum ArgosConfigurationError: Error, Equatable {
     case queueUnavailable
     /// The session timeout is not a number of seconds from one second to a year.
     case invalidSessionTimeout
+    /// The hang threshold is not from a quarter of a second to ten minutes.
+    case invalidHangThreshold
 }
 
 public enum ArgosState: String, Sendable {

@@ -180,6 +180,52 @@ function privacyCases() {
     ["device as a list", [canary]], ["null device", null]
   ]) keep("device ignored: " + name, ...withDevice(value));
 
+  const crash = (type, body, changes = {}) => ({
+    ...error, event_type: "crash." + type, severity: "fatal",
+    payload: { category: "native", source: "exit_info", confidence: "high", ...body }, ...changes
+  });
+  const build = "0123456789abcdef0123456789abcdef01234567";
+  const crashCatalog = {
+    ...catalog, "payload.category": ["native"], "payload.source": ["exit_info"], "payload.threads[].id": ["main"],
+    "payload.threads[].frames[].module": ["libdemo.so"], "payload.threads[].frames[].function": ["demo"],
+    "payload.modules[].name": ["libdemo.so"], "payload.modules[].build_id": ["listed-build"]
+  };
+  const crashes = { family: "crash", catalog: crashCatalog };
+  const allBuilds = { family: "crash", catalog: { ...crashCatalog, build_ids: ["hex"] } };
+  const thread = { id: "main", frames: [{ module: "libdemo.so", address: "0x1a2b" }] };
+  const modules = [{ name: "libdemo.so", build_id: build }];
+  for (const type of ["fatal", "native", "anr", "hang", "termination"]) keep("crash " + type, crash(type, { threads: [thread], modules }), crashes);
+  keep("crash without threads or modules", crash("hang", {}), crashes);
+  keep("empty crash lists", crash("native", { threads: [], modules: [] }), crashes);
+  keep("thread without frames", crash("native", { threads: [{ id: "main" }] }), crashes);
+  keep("unlisted crash labels and extra data", crash("native", {
+    category: canary, source: canary, message: canary, reason: canary,
+    threads: [{ id: canary, name: canary, registers: [canary], frames: [{ function: canary, module: canary, file: canary, raw: canary, address: canary }] }],
+    modules: [{ name: canary, build_id: canary, path: canary }]
+  }), crashes);
+  keep("listed build identifier", crash("native", { modules: [{ name: "libdemo.so", build_id: "listed-build" }] }), crashes);
+  keep("build identifier by format", crash("native", { threads: [thread], modules }), allBuilds);
+  keep("UUID build identifier by format", crash("native", { modules: [{ name: "libdemo.so", build_id: "E2C1B7A4-0B1D-3C4E-9F00-0123456789AB" }] }), allBuilds);
+  keep("shortest and longest build identifiers", crash("native", { modules: [{ name: "a", build_id: "0123456789abcdef" }, { name: "b", build_id: "F".repeat(64) }] }), allBuilds);
+  for (const [name, value] of [
+    ["too short", "0123456789abcde"], ["too long", "a".repeat(65)], ["not hexadecimal", "0123456789abcdeg"],
+    ["with a line break", build + "\n"], ["as free text", canary], ["with misplaced dashes", "E2C1B7A40B1D-3C4E-9F00-0123456789AB"]
+  ]) keep("build identifier " + name, crash("native", { modules: [{ name: "libdemo.so", build_id: value }] }), allBuilds);
+  keep("a build format elsewhere is still a label", crash("native", { modules: [{ name: build }], threads: [{ id: "main", frames: [{ module: build }] }] }), allBuilds);
+  refuse("unknown crash type", crash("other", {}), crashes);
+  for (const key of ["category", "source", "confidence"]) {
+    refuse("crash without " + key, crash("native", { [key]: undefined }), crashes);
+  }
+  refuse("unknown confidence", crash("native", { confidence: "certain" }), crashes);
+  refuse("thread without an identifier", crash("native", { threads: [{ frames: [] }] }), crashes);
+  refuse("thread as text", crash("native", { threads: [canary] }), crashes);
+  refuse("threads as an object", crash("native", { threads: {} }), crashes);
+  refuse("module without a name", crash("native", { modules: [{ build_id: build }] }), allBuilds);
+  refuse("numeric build identifier", crash("native", { modules: [{ name: "a", build_id: 1 }] }), allBuilds);
+  refuse("crash frame without a location", crash("native", { threads: [{ id: "main", frames: [{ line: 1 }] }] }), crashes);
+  refuse("too many crash frames", crash("native", { threads: [{ id: "main", frames: Array.from({ length: 257 }, () => ({ module: "a" })) }] }), crashes);
+  refuse("empty listed crash source", crash("native", { source: "" }), { family: "crash", catalog: { ...crashCatalog, "payload.source": [""] } });
+
   return cases;
 }
 
