@@ -187,6 +187,7 @@ func TestManagementContract(t *testing.T) {
 			call("listEvents", "", "?limit=10", "", "token")
 			call("getEvent", "", "", "", "token")
 			call("listSimilarIssues", "", "?limit=5", "", "token")
+			call("listIssues", "", "?limit=10&status=new", "", "token")
 			call("getIssue", "", "", "", "token")
 			call("setIssueStatus", "", "", `{"status":"investigating"}`, "token")
 			call("cancelJob", cancellable, "", "", "token")

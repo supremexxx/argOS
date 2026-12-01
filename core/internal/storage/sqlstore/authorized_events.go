@@ -27,6 +27,12 @@ func (a *ManagementAccess) CanListEvents(ctx context.Context, principal identity
 	return err
 }
 
+// CanListIssues checks project-level incident scope.
+func (a *ManagementAccess) CanListIssues(ctx context.Context, principal identity.Principal, project platform.Project) error {
+	_, err := a.readResource(ctx, principal, project, string(project), "issue-list")
+	return err
+}
+
 // ReadIssue returns incident metadata with the same live authorization checks.
 func (a *ManagementAccess) ReadIssue(ctx context.Context, principal identity.Principal, project platform.Project, id string) (grouping.Issue, error) {
 	fields, err := a.readResource(ctx, principal, project, id, "issues")
@@ -69,6 +75,11 @@ func (a *ManagementAccess) readResource(ctx context.Context, principal identity.
 		join = ""
 		condition = "c.project_id"
 		permission = "events.read"
+	case "issue-list":
+		columns = "CAST(c.project_id AS TEXT),'',''"
+		join = ""
+		condition = "c.project_id"
+		permission = "issues.read"
 	case "issues":
 		columns = "i.issue_id,i.status,CAST(i.updated_at AS TEXT)"
 		join = "JOIN issues i ON i.project_id=c.project_id"

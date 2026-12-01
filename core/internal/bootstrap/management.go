@@ -95,6 +95,7 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 		}
 		exportEndpoint = transport.EventExportHandler{Auth: auth, Exporter: exporter}
 	}
+	issueListEndpoint := transport.IssueListHandler{Auth: auth, Access: access, Issues: eventStore}
 	mux.HandleFunc("/api/v1/projects/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		if len(parts) > 4 && parts[4] == "jobs" {
@@ -107,6 +108,10 @@ func ManagementHandlerWithCursorKey(db *sql.DB, engine string, key []byte, origi
 		}
 		if len(parts) == 5 && parts[4] == "events" {
 			listEndpoint.ServeHTTP(w, r)
+			return
+		}
+		if len(parts) == 5 && parts[4] == "issues" {
+			issueListEndpoint.ServeHTTP(w, r)
 			return
 		}
 		if len(parts) == 6 && parts[4] == "events" {
