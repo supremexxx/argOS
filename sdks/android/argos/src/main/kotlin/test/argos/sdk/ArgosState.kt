@@ -17,4 +17,10 @@ public data class ArgosStatus(
     val suspended: Boolean,
     /** The version of the server's configuration in force, or 0 for none. */
     val configurationVersion: Int = 0,
+    /** Events handed to the queue since the client started, whether or not it could keep them. */
+    val captured: Int = 0,
+    /** Requests to the server that got no answer or an error. */
+    val deliveryFailures: Int = 0,
+    /** What creating and starting the client took, in milliseconds. */
+    val initializationMilliseconds: Double = 0.0,
 )

@@ -15,5 +15,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Measures the cost of the SDK in a process of its own. -->
+        <activity
+            android:name=".BenchActivity"
+            android:exported="true" />
     </application>
 </manifest>

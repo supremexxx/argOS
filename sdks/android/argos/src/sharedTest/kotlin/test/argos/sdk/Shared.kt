@@ -34,7 +34,7 @@ internal object VectorRunner {
         assertTrue("every case is read", cases.size >= 260)
         for (case in cases) {
             val name = case["name"] as String
-            assertTrue(name, case["family"] in listOf("error", "crash", "log", "session", "lifecycle", "navigation", "network", "performance", "trace", "flow", "custom"))
+            assertTrue(name, case["family"] in listOf("error", "crash", "log", "session", "lifecycle", "navigation", "network", "performance", "trace", "flow", "custom", "sdk"))
             val catalog = PrivacyCatalog(
                 (case["catalog"] as Fields).entries.associate { (path, labels) ->
                     path as String to (labels as List<*>).map { it as String }

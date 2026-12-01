@@ -83,6 +83,7 @@ class Lab(context: Context, private val settings: Bundle) {
                 traceSampleRate = settings.getString("ARGOS_TRACE_RATE")?.toDouble() ?: 1.0,
                 captureFlows = settings.getString("ARGOS_FLOWS") == "true",
                 remoteConfiguration = settings.getString("ARGOS_REMOTE") == "true",
+                sendDiagnostics = settings.getString("ARGOS_SELF_DIAGNOSTICS") == "true",
             ),
         )
         client.start()
@@ -140,6 +141,8 @@ class Lab(context: Context, private val settings: Bundle) {
             .put("storageFailures", status.storageFailures)
             .put("suspended", status.suspended)
             .put("configurationVersion", status.configurationVersion)
+            .put("captured", status.captured)
+            .put("deliveryFailures", status.deliveryFailures)
             .toString()
     }
 
@@ -154,6 +157,11 @@ class Lab(context: Context, private val settings: Bundle) {
                 checkout()
                 repeat(count) { log() }
                 if (scenario == "capture") send()
+            }
+            // A burst of events at once, delivered unless `ARGOS_DELIVER` says not to.
+            "burst" -> {
+                repeat(count) { log() }
+                if (settings.getString("ARGOS_DELIVER") != "false") send()
             }
             "deliver" -> {
                 val seconds = settings.getString("ARGOS_WAIT")?.toLong() ?: 20

@@ -10,7 +10,7 @@ enum EventSchema {
     private static let types = crashes.union([
         "error.exception", "error.handled", "log.entry", "session.start", "session.heartbeat", "session.end",
         "lifecycle.foreground", "lifecycle.background", "navigation.screen", "network.request", "network.failure",
-        "trace.span", "flow.start", "flow.step", "flow.complete", "flow.abandon", "custom.event"
+        "trace.span", "flow.start", "flow.step", "flow.complete", "flow.abandon", "custom.event", "sdk.diagnostic"
     ] + measures)
     private static let measures = ["startup", "render", "memory", "cpu"].map { "performance." + $0 }
     private static let crashes: Set<String> = [
@@ -47,6 +47,7 @@ enum EventSchema {
         if type == "trace.span" { return span(event, payload) }
         if type.hasPrefix("flow.") { return flow(payload, type: String(type.dropFirst("flow.".count))) }
         if type == "custom.event" { return text(payload["name"], isName) }
+        if type == "sdk.diagnostic" { return text(payload["name"], isName) && number(payload["value"]) { $0 >= 0 } }
         if type.hasPrefix("network.") { return network(payload, answered: type == "network.request") }
         if type.hasPrefix("performance.") { return measure(payload) }
         return error(payload, handled: type == "error.handled")

@@ -82,7 +82,17 @@ deviceScenarios({
     return {
       result: running.result,
       async finish() { await running.exited; },
-      async kill() { terminate(); await running.exited; }
+      async kill() { terminate(); await running.exited; },
+      // No chance to finish anything: the process is ended by the system.
+      async abort() {
+        try {
+          // The process of this simulator's app, by the job its launchd keeps for it.
+          const line = simctl("spawn", device, "launchctl", "list").split("\n").find(text => text.includes("UIKitApplication:" + bundle));
+          const pid = Number(line?.trim().split(/\s+/)[0]);
+          if (pid > 0) process.kill(pid, "SIGKILL");
+        } catch { /* already gone */ }
+        await running.exited;
+      }
     };
   },
   async crash(settings) {

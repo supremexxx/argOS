@@ -59,7 +59,8 @@ enum PrivacyFilter {
         "trace": .object([("name", .label), ("duration_ms", .checked), ("status", .checked), ("parent_span_id", .checked)]),
         "flow": .object([("instance_id", .checked), ("definition", .label), ("version", .label), ("step", .label),
                          ("abandon_kind", .checked)]),
-        "custom": .object([("name", .label)])
+        "custom": .object([("name", .label)]),
+        "sdk": .object([("name", .label), ("value", .checked)])
     ]
     private static let common: [(String, Rule)] = [
         ("schema_version", .checked), ("event_id", .checked), ("event_type", .checked), ("timestamp", .checked),

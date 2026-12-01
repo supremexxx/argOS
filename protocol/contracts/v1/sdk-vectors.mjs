@@ -343,6 +343,16 @@ function privacyCases() {
   refuse("custom event without a name", named({ name: undefined }), custom);
   refuse("custom event with an empty listed name", named({ name: "" }), { family: "custom", catalog: { ...catalog, "payload.name": [""] } });
 
+  const internal = { family: "sdk", catalog: { ...catalog, "payload.name": ["queue.pending"] } };
+  const counted = changes => ({ ...error, event_type: "sdk.diagnostic", payload: { name: "queue.pending", value: 12, ...changes } });
+  keep("diagnostic counter", counted({}), internal);
+  keep("diagnostic counter at zero", counted({ value: 0 }), internal);
+  keep("diagnostic counter with an unlisted name and extra data", counted({ name: canary, extra: canary }), internal);
+  refuse("diagnostic counter without a value", counted({ value: undefined }), internal);
+  refuse("diagnostic counter with a negative value", counted({ value: -1 }), internal);
+  refuse("diagnostic counter with a value that is not a number", counted({ value: "12" }), internal);
+  refuse("diagnostic counter without a name", counted({ name: undefined }), internal);
+
   return cases;
 }
 

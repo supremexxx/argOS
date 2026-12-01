@@ -23,6 +23,7 @@ No version has been released.
 - SDK queues drop measures before other events, and crashes and errors last.
 - Traces with W3C identifiers and consistent sampling, flows with inferred abandonment, and named events in the Swift and Android SDKs, with shared vectors.
 - Opt-in remote configuration that can only switch modules off and lower limits, read from a new ingestion route fed by a per-project file.
+- Opt-in counters of the SDK itself (`sdk.diagnostic`) in the Swift and Android SDKs, a benchmark harness comparing the Test Lab with and without the SDK, an end-to-end scenario that kills the app in the middle of its writes, a compatibility table, and CI jobs for the Swift and Android unit tests.
 - Draft dashboard for sign-in, incidents and triage.
 - Project roles, request limits, session replacement at sign-in, further organizations.
 - Credential rotation with overlap, secrets from files, MFA re-encryption, audit reading, project export and deletion.

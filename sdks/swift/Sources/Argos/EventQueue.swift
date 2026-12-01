@@ -9,7 +9,7 @@ enum Importance: Int, Sendable {
     init(eventType: String) {
         switch eventType.prefix(while: { $0 != "." }) {
         case "crash", "error": self = .report
-        case "network", "performance", "trace": self = .measure
+        case "network", "performance", "trace", "sdk": self = .measure
         default: self = .ordinary
         }
     }

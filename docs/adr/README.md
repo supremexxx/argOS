@@ -19,3 +19,4 @@ The design baseline v2.0.1 proposes ADR-001 to ADR-074. The files here record de
 | [0013](0013-crashes-and-hangs.md) | Crash and hang reports | accepted (owner) |
 | [0014](0014-network-and-performance.md) | Network capture, performance measures and queue priority | accepted (owner) |
 | [0015](0015-traces-flows-and-remote-configuration.md) | Traces, flows and remote configuration | accepted (owner) |
+| [0016](0016-test-labs-measurements-and-ci.md) | Test Labs, measurements and continuous integration | accepted (owner) |

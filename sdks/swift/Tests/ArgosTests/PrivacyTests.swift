@@ -13,8 +13,8 @@ private func catalog(_ value: JSONValue?) throws -> PrivacyCatalog {
 @Suite struct PrivacyVectorTests {
     @Test func vectorsAreAllRead() {
         let cases = Vectors.cases("privacy.json")
-        #expect(cases.count >= 260)
-        #expect(cases.allSatisfy { ["error", "crash", "log", "session", "lifecycle", "navigation", "network", "performance", "trace", "flow", "custom"].contains($0["family"]?.string ?? "") })
+        #expect(cases.count >= 268)
+        #expect(cases.allSatisfy { ["error", "crash", "log", "session", "lifecycle", "navigation", "network", "performance", "trace", "flow", "custom", "sdk"].contains($0["family"]?.string ?? "") })
     }
 
     @Test(arguments: Vectors.cases("privacy.json"))
