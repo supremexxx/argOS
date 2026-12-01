@@ -1,0 +1,158 @@
+package test.argos.sdk
+
+// Port of `protocol/contracts/v1/privacy.mjs`, checked against the shared
+// vectors. Only the paths described here may reach storage. The error and log
+// families are implemented; every other family is refused.
+
+/**
+ * The labels allowed through the filter, listed by field path as in the protocol
+ * privacy contract. Values come from reviewed build constants.
+ */
+internal class PrivacyCatalog(values: Map<String, List<String>> = emptyMap()) {
+    private val allowed: Map<String, Set<String>> = values.mapValues { (path, labels) ->
+        if (labels.size > VALUES_PER_PATH || labels.any { utf8Length(it) > BYTES_PER_VALUE }) {
+            throw ArgosConfigurationException(ArgosConfigurationException.Reason.INVALID_CATALOG, path)
+        }
+        labels.toHashSet()
+    }
+
+    /** Matches the whole value, code unit for code unit. */
+    fun allows(path: String, value: String): Boolean = allowed[path]?.contains(value) == true
+
+    companion object {
+        const val VALUES_PER_PATH = 100
+        const val BYTES_PER_VALUE = 128
+    }
+}
+
+internal fun utf8Length(text: String): Int = text.toByteArray(Charsets.UTF_8).size
+
+internal object PrivacyFilter {
+    const val MARKER = "[redacted]"
+    const val EVENT_BYTES = 256 * 1024
+    private const val NODE_LIMIT = 256 * 1024
+
+    private sealed class Rule {
+        /** A field with a constrained type, checked again on the output. */
+        object Checked : Rule()
+
+        /** Free text kept only when the catalog lists it. */
+        object Label : Rule()
+
+        /** Free text that is always replaced. */
+        object Hidden : Rule()
+        object Address : Rule()
+        class Items(val element: Rule) : Rule()
+        class Fields(val fields: List<Pair<String, Rule>>) : Rule()
+    }
+
+    private val frame = Rule.Fields(
+        listOf(
+            "function" to Rule.Label, "file" to Rule.Label, "module" to Rule.Label, "address" to Rule.Address,
+            "raw" to Rule.Hidden, "line" to Rule.Checked, "column" to Rule.Checked,
+        ),
+    )
+    private val error = Rule.Fields(
+        listOf(
+            "type" to Rule.Label, "message" to Rule.Hidden, "handled" to Rule.Checked, "frames" to Rule.Items(frame),
+            "causes" to Rule.Items(
+                Rule.Fields(listOf("type" to Rule.Label, "message" to Rule.Hidden, "frames" to Rule.Items(frame))),
+            ),
+        ),
+    )
+    private val families = mapOf(
+        "error" to error,
+        "log" to Rule.Fields(listOf("category" to Rule.Label, "message" to Rule.Hidden)),
+    )
+    private val common: List<Pair<String, Rule>> = listOf(
+        "schema_version" to Rule.Checked, "event_id" to Rule.Checked, "event_type" to Rule.Checked,
+        "timestamp" to Rule.Checked, "sequence" to Rule.Checked, "severity" to Rule.Checked,
+        "trace_id" to Rule.Checked, "span_id" to Rule.Checked, "session_id" to Rule.Checked,
+        "application" to Rule.Fields(
+            listOf("id", "release", "build", "platform", "environment").map { it to Rule.Label },
+        ),
+        "sdk" to Rule.Fields(listOf("name" to Rule.Label, "version" to Rule.Label)),
+    )
+    private val attributeKeys = listOf("phase", "source", "reason")
+
+    private object Refusal : RuntimeException() {
+        private fun readResolve(): Any = Refusal
+        override fun fillInStackTrace(): Throwable = this
+    }
+
+    private class Walk(val catalog: PrivacyCatalog) {
+        var nodes = 1
+
+        fun project(input: Any?, rule: Rule.Fields, path: String): LinkedHashMap<String, Any?> {
+            val source = input as? Map<*, *> ?: throw Refusal
+            val output = LinkedHashMap<String, Any?>()
+            for ((key, child) in rule.fields) {
+                if (source.containsKey(key)) {
+                    output[key] = keep(source[key], child, if (path.isEmpty()) key else "$path.$key")
+                }
+            }
+            return output
+        }
+
+        private fun keep(input: Any?, rule: Rule, path: String): Any {
+            if (++nodes > NODE_LIMIT || input == null) throw Refusal
+            return when (rule) {
+                is Rule.Items -> {
+                    val list = input as? List<*> ?: throw Refusal
+                    if (list.size > NODE_LIMIT / 2) throw Refusal
+                    list.map { keep(it, rule.element, "$path[]") }
+                }
+                is Rule.Fields -> project(input, rule, path)
+                Rule.Checked -> when {
+                    input is Boolean -> input
+                    input is Number && !input.toDouble().isNaN() && !input.toDouble().isInfinite() -> input
+                    input is String && input.length <= NODE_LIMIT -> input
+                    else -> throw Refusal
+                }
+                Rule.Label, Rule.Hidden, Rule.Address -> {
+                    val text = input as? String ?: throw Refusal
+                    val kept = (rule == Rule.Label && catalog.allows(path, text)) ||
+                        (rule == Rule.Address && Formats.isAddress(text))
+                    if (kept) text else MARKER
+                }
+            }
+        }
+    }
+
+    /** A new, filtered, schema-valid event, or null when it must not be kept. */
+    fun filter(event: Any?, catalog: PrivacyCatalog): Map<String, Any?>? {
+        val input = event as? Map<*, *> ?: return null
+        val type = input["event_type"] as? String ?: return null
+        if (type.length > 64) return null
+        val payload = families[type.substringBefore('.')] ?: return null
+        return try {
+            val clean = Walk(catalog).project(input, Rule.Fields(common + ("payload" to payload)), "")
+            if (input.containsKey("attributes")) {
+                val attributes = input["attributes"] as? Map<*, *> ?: return null
+                val kept = LinkedHashMap<String, Any?>()
+                for (key in attributeKeys) {
+                    val value = attributes[key]
+                    if (value is String && catalog.allows("attributes.$key", value)) kept[key] = value
+                }
+                if (kept.isNotEmpty()) clean["attributes"] = kept
+            }
+            if (input.containsKey("breadcrumbs")) {
+                val breadcrumbs = input["breadcrumbs"] as? List<*> ?: return null
+                if (breadcrumbs.size > 100) return null
+                val kept = ArrayList<Any?>()
+                for (breadcrumb in breadcrumbs) {
+                    val name = when (breadcrumb) {
+                        is Map<*, *> -> breadcrumb["name"]
+                        is List<*> -> null
+                        else -> return null
+                    }
+                    if (name is String && catalog.allows("breadcrumbs[].name", name)) kept.add(mapOf("name" to name))
+                }
+                if (kept.isNotEmpty()) clean["breadcrumbs"] = kept
+            }
+            clean.takeIf { EventSchema.accepts(it) && Json.encode(it).size <= EVENT_BYTES }
+        } catch (_: Refusal) {
+            null
+        }
+    }
+}

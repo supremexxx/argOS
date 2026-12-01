@@ -14,6 +14,7 @@ No version has been released.
 - Draft JavaScript SDK for Node and browsers: error capture and delivery.
 - Draft public SDK contract and shared conformance vectors for privacy and delivery.
 - Draft Swift SDK for iOS: consent, error, exception and log capture, privacy filter, persistent queue, delivery and a test application.
+- Draft Android SDK with the same scope, and a test application.
 - Draft dashboard for sign-in, incidents and triage.
 - Project roles, request limits, session replacement at sign-in, further organizations.
 - Credential rotation with overlap, secrets from files, MFA re-encryption, audit reading, project export and deletion.

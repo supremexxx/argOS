@@ -12,6 +12,7 @@ What exists today. The design baseline proposes further directories (`cli/`, `de
 | `dashboard/` | React and TypeScript web interface |
 | `sdks/javascript/` | JavaScript SDK draft |
 | `sdks/swift/` | Swift SDK draft, a Swift package |
+| `sdks/android/` | Android SDK draft, a Gradle project with its test application |
 | `ingestion/` | Node reference of the gateway, used for comparison only |
 | `tests/` | Cross-component tests: conformance, durability, ingestion, SDK, end to end |
 | `docs/` | Architecture, decision records and progress |

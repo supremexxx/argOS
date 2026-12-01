@@ -1,0 +1,68 @@
+package test.argos.sdk
+
+/**
+ * Static metadata of the application build. The values pass the privacy filter
+ * as written, so use build constants only.
+ */
+public data class ArgosApplication(
+    val id: String,
+    val release: String,
+    val build: String,
+    val environment: String,
+    val platform: String = "android",
+) {
+    internal val fields: List<Pair<String, String>>
+        get() = listOf("id" to id, "release" to release, "build" to build, "platform" to platform, "environment" to environment)
+}
+
+/** Where events are delivered. */
+public class ArgosDestination(
+    /** An HTTPS URL of the ingestion server. Its path is ignored. */
+    public val endpoint: String,
+    /** A collection key of the project, which can only send events. */
+    public val collectionKey: String,
+    /**
+     * DER certificates of a private authority. When any is given, only these
+     * authorities are trusted for the endpoint.
+     */
+    public val trustedCertificates: List<ByteArray> = emptyList(),
+)
+
+public data class ArgosConfiguration(
+    val application: ArgosApplication,
+    /**
+     * Labels allowed through the privacy filter, by field path. At most 100
+     * values of 128 UTF-8 bytes per path. Never fill it from user data.
+     */
+    val catalog: Map<String, List<String>> = emptyMap(),
+    /** Collection stays off until this is true or `setConsent(true)` is called. */
+    val consent: Boolean = false,
+    /** Without a destination, events stay in memory and nothing is sent. */
+    val destination: ArgosDestination? = null,
+    /** Reports the exceptions that no thread catches. */
+    val captureUncaughtExceptions: Boolean = false,
+)
+
+public class ArgosConfigurationException(
+    public val reason: Reason,
+    /** The application field or catalog path at fault. */
+    public val detail: String? = null,
+) : IllegalArgumentException(if (detail == null) reason.name else "${reason.name}: $detail") {
+    public enum class Reason {
+        /** An application field is empty or longer than 128 UTF-8 bytes. */
+        INVALID_APPLICATION_FIELD,
+
+        /** A catalog path lists more than 100 values or a value over 128 UTF-8 bytes. */
+        INVALID_CATALOG,
+
+        /** The endpoint is not an HTTPS URL with a host and without credentials. */
+        INVALID_ENDPOINT,
+        INVALID_COLLECTION_KEY,
+
+        /** A trusted certificate is not valid DER. */
+        INVALID_CERTIFICATE,
+
+        /** Another client of this process already uses the queue of this destination. */
+        QUEUE_IN_USE,
+    }
+}

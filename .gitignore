@@ -12,6 +12,8 @@ dist/
 build/
 coverage/
 .gradle/
+.kotlin/
+local.properties
 .build/
 xcuserdata/
 __pycache__/
