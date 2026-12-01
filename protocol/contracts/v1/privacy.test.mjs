@@ -82,6 +82,7 @@ test("local consent wins before reading capture data, including after revocation
   let writes = 0;
   const options = { localConsent: true, enqueue: () => writes++ };
   assert.equal(await enqueueSdkEvent(base, options), "queued");
+  // eslint-disable-next-line getter-return -- the accessor must never run
   const unreadable = { get event_type() { assert.fail("capture read while disabled"); } };
   for (const localConsent of [false, undefined, "true"]) {
     assert.equal(await enqueueSdkEvent(unreadable, { ...options, localConsent, remoteEnabled: true }), "collection_disabled");

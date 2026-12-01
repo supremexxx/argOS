@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { request, Agent } from "node:https";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
@@ -35,7 +35,7 @@ const unusual = "é\u2028\u2029😀 \"quoted\" \\ \b\f\n\r\t\u0001\u001f\u007f <
 const replacements = [
   null, "", "x", "unlisted", unusual, "[redacted]", "/items/1?q=1#f", "//host", "/a b", "/a\u00a0b", "0x1F", "0xzz", "GET", "PATCH", "get", "high", "ok", "ended",
   "y".repeat(129), "2026-12-31T23:59:60Z", "2024-02-29T00:00:00.1234567+00:00", "2026-02-29T00:00:00Z", "1969-12-31T23:59:59.999999Z", "2026-01-01t00:00:00z", "1.7", "00000000000000000000000000000000",
-  0, -0.0, 1, -1, 0.1, 1.5, 100, 599, 600, 1e-7, 1e21, 1.2345678901234567e300, 9007199254740993, 5e-324,
+  0, -0.0, 1, -1, 0.1, 1.5, 100, 599, 600, 1e-7, 1e21, 1.2345678901234567e300, 9007199254740992, 5e-324,
   true, false, [], {}, [null], [{}], [{ name: "x" }], [{ raw: "x" }], { name: "x" }
 ];
 
@@ -105,6 +105,7 @@ function wireCases() {
   }
   add("huge number in event", raw(JSON.stringify(batch(fresh(), fresh())), '"n":1e400,'));
   add("huge number alone", raw(one(), '"n":-1e400,'));
+  add("imprecise number", one().replace('"line":12', '"line":9007199254740993'));
   add("huge number at root", one().replace("{", '{"n":1e400,'));
   add("tiny number", raw(one(), '"n":1e-400,'));
   add("hundred events", json(batch(...Array.from({ length: 100 }, () => fresh()))));

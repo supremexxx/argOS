@@ -18,4 +18,5 @@ No version has been released.
 - Single-use web bootstrap, MFA recovery codes and passkey sign-in.
 - Ingestion gateway in Go, single server executable with versioned configuration, trusted proxies and internal metrics.
 - Processing of every event type, normalized measurements and minute, hour and day aggregates with their retention.
+- Authorization matrix over every resource operation, linting and dependency analysis in CI.
 - No published SDK packages or production distributions yet.

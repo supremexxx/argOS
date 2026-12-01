@@ -65,8 +65,6 @@ func (s *SessionStore) Issue(ctx context.Context, principal identity.Principal) 
 		return empty, platform.Unavailable
 	}
 	now := s.now().UTC()
-	expires := now.Add(12 * time.Hour)
-	idle := now.Add(30 * time.Minute)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return empty, dbError(ctx, err)
@@ -84,9 +82,10 @@ func (s *SessionStore) Issue(ctx context.Context, principal identity.Principal) 
 	if n != 1 {
 		return empty, platform.Unauthorized
 	}
+	// The lifetimes start once the lock is held.
 	now = s.now().UTC()
-	expires = now.Add(12 * time.Hour)
-	idle = now.Add(30 * time.Minute)
+	expires := now.Add(12 * time.Hour)
+	idle := now.Add(30 * time.Minute)
 	var project string
 	var sourceExpiry int64
 	err = tx.QueryRowContext(ctx, `SELECT project_id,expires_at FROM credentials WHERE org_id=$1 AND credential_id=$2 AND user_id=$3`, member.OrganizationID, member.CredentialID, member.UserID).Scan(&project, &sourceExpiry)

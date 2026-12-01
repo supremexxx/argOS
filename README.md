@@ -37,6 +37,8 @@ Run `npm run test:e2e` for the path from instance initialization through ingesti
 
 Run `npm run test:sdk` for the JavaScript SDK; it needs OpenSSL.
 
+Run `npm run lint` for the JavaScript linter. See [contributing](CONTRIBUTING.md#development-standards) for the standards and [repository structure](docs/STRUCTURE.md) for the layout.
+
 ## Planned capabilities
 
 - Crash reporting, error grouping and symbolication

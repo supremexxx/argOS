@@ -1,19 +1,34 @@
-# Planned monorepo structure
+# Repository structure
+
+What exists today. The design baseline proposes further directories (`cli/`, `deployments/`, `benchmarks/`, `examples/`, `tools/`); they are created when they have content.
 
 | Path | Responsibility |
 |---|---|
-| core/ | Go server and domain engines |
-| dashboard/ | React/TypeScript UI |
-| sdks/ | Native and cross-platform SDKs |
-| protocol/ | Versioned schemas, API contracts and fixtures |
-| cli/ | Administration and integration |
-| deployments/ | Docker, Compose, Linux, Kubernetes and offline packages |
-| tests/ | Cross-component conformance, integration and resilience |
-| benchmarks/ | Reproducible performance measurements |
-| examples/ | Dedicated synthetic Test Labs |
-| docs/ | Architecture, ADRs and user documentation |
-| tools/ | Development tooling |
-| scripts/ | Local automation |
-| .github/ | Contribution templates and future CI |
+| `core/cmd/` | Executables: `argos-server`, and the separate `argos-management`, `argos-worker`, `argos-retention` and `argos-token` |
+| `core/internal/` | Go modules listed below |
+| `core/migrations/` | Versioned SQLite and PostgreSQL schema |
+| `core/contracttest/` | Dependency-boundary and decision tests |
+| `protocol/` | Versioned JSON schemas, JavaScript reference contracts, OpenAPI description and fixtures |
+| `dashboard/` | React and TypeScript web interface |
+| `sdks/javascript/` | JavaScript SDK draft |
+| `ingestion/` | Node reference of the gateway, used for comparison only |
+| `tests/` | Cross-component tests: conformance, durability, ingestion, SDK, end to end |
+| `docs/` | Architecture, decision records and progress |
+| `scripts/`, `.github/` | Local checks, templates and CI |
 
-Directories will be created when needed; no empty implementation scaffolding is required.
+## Core modules
+
+Domain packages declare contracts and rules and import no transport, SQL or driver. `bootstrap` assembles; `transport` handles HTTP; `storage` implements persistence. `core/contracttest` fails when a domain package imports the database, the network or the HTTP packages, or an adapter.
+
+| Package in `internal/` | Responsibility |
+|---|---|
+| `platform` | Error codes, clock, secrets from files |
+| `config` | Server settings and their priority |
+| `identity`, `authorization` | Principals, passwords, second factors, role policy |
+| `contract`, `privacy`, `ingestion` | Schema validation, filtering, envelope decoding and acknowledgment |
+| `events`, `jobs`, `grouping`, `normalize` | Event repository, queue state machine, signatures, measurements |
+| `metrics`, `alerting`, `artifacts`, `symbolication` | Contracts for later lots |
+| `telemetry` | Internal counters of the running process |
+| `transport` | HTTP handlers, sessions, rate limits, dashboard files |
+| `storage/sqlstore`, `storage/processing`, `storage/worker` | SQL for both engines, projections, job execution |
+| `bootstrap` | Composition of handlers and of the server |
