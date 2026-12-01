@@ -52,6 +52,8 @@ const argos = createBrowserClient({
 
 - **Consent** is off unless `consent: true` is given. `setConsent(false)` stops capture and deletes queued reports.
 - **Privacy**: reports are filtered before they reach the queue. Messages are always redacted. Error types and frame names survive only when listed in `catalog`; the application and SDK identity are listed automatically. The server filters again with its own [catalog](../../protocol/contracts/v1/PRIVACY.md#native-ingestion-configuration), so a value must be listed on both sides.
+- **Logs**: `captureLog(severity, message, { category })` with `debug`, `info`, `warning`, `error` or `fatal`. The message is always redacted, so only the severity, a listed category (the default `app` is listed) and breadcrumbs carry meaning.
+- **Breadcrumbs**: `addBreadcrumb(name)` keeps the last 100 names listed under `breadcrumbs[].name`, in memory, and attaches them to later reports. Unlisted names are not kept.
 - **Stacks**: files under `root` (default: the working directory) are sent as relative paths.
 - **Queue**: at most seven days and, in Node, 10 MiB in a file readable by its owner. The oldest reports are dropped first and losses are counted in `status()`. Use one file per process.
 - **Delivery**: batches over HTTPS without following redirects, every 30 seconds or on `flush()`. Events leave the queue only on a per-event acknowledgment or a permanent rejection. Temporary failures back off and honor `Retry-After`. A refused key suspends delivery until a new client is created.
@@ -60,7 +62,7 @@ const argos = createBrowserClient({
 
 ## Not implemented
 
-Breadcrumbs, logs, sessions, traces, metrics, flows, network capture, sampling, remote configuration, compression, overhead measurements, packaging and a React Native adapter. Each capture writes the queue synchronously.
+Sessions, traces, metrics, flows, network capture, sampling, remote configuration, compression, overhead measurements, packaging and a React Native adapter. Each capture writes the queue synchronously.
 
 ## Tests
 

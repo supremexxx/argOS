@@ -35,6 +35,14 @@ function describe(value, root) {
   return { type: name, message: typeof message === "string" ? message : "", frames: parseStack(object ? value.stack : undefined, root) };
 }
 
+function envelope(type, { application, id, time }) {
+  return { schema_version: "1.0", event_id: id, event_type: type, timestamp: new Date(time).toISOString(), application: { ...application }, sdk: { ...SDK } };
+}
+
+export function logEvent(severity, message, { category, ...context }) {
+  return { ...envelope("log.entry", context), severity, payload: { category, message: typeof message === "string" ? message : "" } };
+}
+
 export function errorEvent(error, { handled, application, root, id, time }) {
   const causes = [];
   const seen = new Set([error]);
@@ -42,9 +50,5 @@ export function errorEvent(error, { handled, application, root, id, time }) {
     seen.add(cause);
     causes.push(describe(cause, root));
   }
-  return {
-    schema_version: "1.0", event_id: id, event_type: handled ? "error.handled" : "error.exception",
-    timestamp: new Date(time).toISOString(), application: { ...application }, sdk: { ...SDK },
-    payload: { ...describe(error, root), handled, causes }
-  };
+  return { ...envelope(handled ? "error.handled" : "error.exception", { application, id, time }), payload: { ...describe(error, root), handled, causes } };
 }
