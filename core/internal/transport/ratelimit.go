@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/supremexxx/argOS/core/internal/platform"
 )
 
 const trackedClients = 10000
@@ -51,6 +53,21 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	return true, 0
 }
 
+// Blocked reports how long a key must wait, without taking a token.
+func (l *Limiter) Blocked(key string) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	current, known := l.buckets[key]
+	if !known {
+		return 0
+	}
+	tokens := math.Min(l.burst, current.tokens+l.now().Sub(current.seen).Seconds()*l.rate)
+	if tokens >= 1 {
+		return 0
+	}
+	return time.Duration((1 - tokens) / l.rate * float64(time.Second))
+}
+
 // makeRoom bounds memory. Refilled buckets carry no information; when none is
 // left, arbitrary ones are dropped.
 func (l *Limiter) makeRoom(now time.Time) {
@@ -70,8 +87,83 @@ func (l *Limiter) makeRoom(now time.Time) {
 	}
 }
 
-// clientAddress ignores forwarding headers, which any client can set. IPv6
-// clients are grouped by /64.
+// Proxies are the networks whose X-Forwarded-For entries are believed.
+type Proxies []*net.IPNet
+
+// ParseProxies reads comma-separated addresses or networks.
+func ParseProxies(list string) (Proxies, error) {
+	var out Proxies
+	for _, item := range strings.Split(list, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if ip := net.ParseIP(item); ip != nil {
+			bits := 128
+			if ip.To4() != nil {
+				ip, bits = ip.To4(), 32
+			}
+			out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+			continue
+		}
+		_, network, err := net.ParseCIDR(item)
+		// Believing every client would let any of them choose its own address.
+		if ones, _ := networkSize(network, err); err != nil || ones == 0 {
+			return nil, platform.Validation
+		}
+		out = append(out, network)
+	}
+	if len(out) > 100 {
+		return nil, platform.Validation
+	}
+	return out, nil
+}
+
+func networkSize(network *net.IPNet, err error) (int, int) {
+	if err != nil {
+		return 0, 0
+	}
+	return network.Mask.Size()
+}
+
+func (p Proxies) contains(ip net.IP) bool {
+	for _, network := range p {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// Resolve rewrites the remote address of a request relayed by a trusted proxy
+// to the last forwarded address that is not itself a trusted proxy. Without
+// trusted proxies, forwarding headers are ignored: any client can set them.
+func (p Proxies) Resolve(next http.Handler) http.Handler {
+	if len(p) == 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, port, err := net.SplitHostPort(r.RemoteAddr)
+		if peer := net.ParseIP(host); err == nil && peer != nil && p.contains(peer) {
+			forwarded := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+			for i := len(forwarded) - 1; i >= 0; i-- {
+				ip := net.ParseIP(strings.TrimSpace(forwarded[i]))
+				if ip == nil {
+					break
+				}
+				if !p.contains(ip) {
+					clone := r.Clone(r.Context())
+					clone.RemoteAddr = net.JoinHostPort(ip.String(), port)
+					r = clone
+					break
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// clientAddress groups IPv6 clients by /64.
 func clientAddress(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

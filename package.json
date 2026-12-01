@@ -13,7 +13,7 @@
     "test:durability": "node --test tests/ack-storage/durability.test.mjs",
     "check": "node scripts/check-repository.mjs",
     "test:ingestion": "node --test tests/ingestion/server.test.mjs",
-    "test:e2e": "node --test tests/e2e/pipeline.test.mjs",
+    "test:e2e": "node --test tests/e2e/pipeline.test.mjs tests/e2e/parity.test.mjs",
     "test:sdk": "node --test tests/sdk/javascript.test.mjs tests/sdk/browser.test.mjs",
     "build:sdk": "node sdks/javascript/build.mjs"
   },

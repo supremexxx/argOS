@@ -16,4 +16,6 @@ No version has been released.
 - Project roles, request limits, session replacement at sign-in, further organizations.
 - Credential rotation with overlap, secrets from files, MFA re-encryption, audit reading, project export and deletion.
 - Single-use web bootstrap, MFA recovery codes and passkey sign-in.
+- Ingestion gateway in Go, single server executable with versioned configuration, trusted proxies and internal metrics.
+- Processing of every event type, normalized measurements and minute, hour and day aggregates with their retention.
 - No published SDK packages or production distributions yet.
