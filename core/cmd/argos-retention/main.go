@@ -27,6 +27,10 @@ import (
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func run(ctx context.Context, args []string, getenv func(string) string, output io.Writer, uid int) error {
+	getenv, secretError := platform.ResolveSecrets(getenv)
+	if secretError != nil {
+		return errors.New("invalid secret setting")
+	}
 	flags := flag.NewFlagSet("argos-retention", flag.ContinueOnError)
 	engine := flags.String("engine", "", "sqlite3 or postgres")
 	path := flags.String("sqlite-path", "", "existing SQLite database")

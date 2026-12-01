@@ -30,6 +30,9 @@ func (l *Login) Authenticate(ctx context.Context, username, password string, pro
 	var empty SessionSecrets
 	user, version, err := l.passwords.VerifySnapshot(ctx, username, password)
 	if err != nil {
+		if errors.Is(err, platform.Unauthorized) {
+			l.recordRefusal(ctx, username, "session.password_refused")
+		}
 		return empty, err
 	}
 	if project == "" {
@@ -109,6 +112,7 @@ func (l *Login) Authenticate(ctx context.Context, username, password string, pro
 		}
 		if err = l.mfa.Verify(ctx, principal, code); err != nil {
 			if errors.Is(err, platform.Forbidden) || errors.Is(err, platform.Validation) {
+				l.recordRefusal(ctx, username, "session.mfa_refused")
 				return empty, platform.Unauthorized
 			}
 			return empty, err
@@ -120,4 +124,31 @@ func (l *Login) Authenticate(ctx context.Context, username, password string, pro
 	}
 	succeeded = true
 	return session, nil
+}
+
+// recordRefusal audits a refused sign-in of a known user in each of their
+// organizations. Auditing must not change the answer given to the caller.
+func (l *Login) recordRefusal(ctx context.Context, username, action string) {
+	if username == "" || len(username) > 256 {
+		return
+	}
+	rows, err := l.db.QueryContext(ctx, `SELECT m.org_id,m.user_id FROM memberships m JOIN users u ON u.user_id=m.user_id WHERE u.identity_key=$1`, username)
+	if err != nil {
+		return
+	}
+	var found [][2]string
+	for rows.Next() {
+		var pair [2]string
+		if rows.Scan(&pair[0], &pair[1]) == nil {
+			found = append(found, pair)
+		}
+	}
+	rows.Close()
+	for _, pair := range found {
+		audit, err := randomID()
+		if err != nil {
+			return
+		}
+		_, _ = l.db.ExecContext(ctx, `INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,'anonymous',$3,'refused',$4,$5)`, pair[0], audit, action, pair[1], time.Now().UTC().UnixMicro())
+	}
 }

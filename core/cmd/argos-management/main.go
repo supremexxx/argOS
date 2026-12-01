@@ -27,6 +27,10 @@ import (
 )
 
 func run(ctx context.Context, args []string, getenv func(string) string) error {
+	getenv, secretError := platform.ResolveSecrets(getenv)
+	if secretError != nil {
+		return errors.New("invalid secret setting")
+	}
 	flags := flag.NewFlagSet("argos-management", flag.ContinueOnError)
 	engine := flags.String("engine", "", "sqlite3 or postgres")
 	sqlitePath := flags.String("sqlite-path", "", "SQLite database path")

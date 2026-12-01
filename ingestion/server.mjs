@@ -145,11 +145,20 @@ export function limitsFrom(value) {
   if (!Number.isInteger(rate) || rate<0 || rate>100000) throw new Error("invalid ingestion rate");
   return rate === 0 ? {} : { key:{ rate, burst:2*rate }, rejected:defaultLimits.rejected };
 }
+// A secret may come from a file named by the same setting suffixed with _FILE.
+export function secret(name, env=process.env) {
+  const path=env[name+"_FILE"];
+  if (!path) return env[name];
+  if (env[name]) throw new Error("secret set twice");
+  const value=readFileSync(path,"utf8").replace(/[\r\n]+$/,"");
+  if (!value || value.length>4096) throw new Error("invalid secret file");
+  return value;
+}
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const port=Number(process.env.ARGOS_INGEST_PORT ?? 8444);
   if (!Number.isInteger(port) || port<1 || port>65535) throw new Error("invalid port");
   try {
-    const server=await startIngestion({ engine:process.env.ARGOS_ENGINE, sqlitePath:process.env.ARGOS_SQLITE_PATH, connectionString:process.env.ARGOS_DATABASE_URL, certPath:process.env.ARGOS_TLS_CERT, keyPath:process.env.ARGOS_TLS_KEY, privacyCatalogPath:process.env.ARGOS_PRIVACY_CATALOG, allowedOrigins:process.env.ARGOS_INGEST_ORIGINS, limits:limitsFrom(process.env.ARGOS_INGEST_RATE), host:process.env.ARGOS_INGEST_HOST ?? "127.0.0.1", port });
+    const server=await startIngestion({ engine:process.env.ARGOS_ENGINE, sqlitePath:process.env.ARGOS_SQLITE_PATH, connectionString:secret("ARGOS_DATABASE_URL"), certPath:process.env.ARGOS_TLS_CERT, keyPath:process.env.ARGOS_TLS_KEY, privacyCatalogPath:process.env.ARGOS_PRIVACY_CATALOG, allowedOrigins:process.env.ARGOS_INGEST_ORIGINS, limits:limitsFrom(process.env.ARGOS_INGEST_RATE), host:process.env.ARGOS_INGEST_HOST ?? "127.0.0.1", port });
     for (const signal of ["SIGINT","SIGTERM"]) process.once(signal,()=>server.close());
   } catch (error) {
     console.error(/^invalid (privacy catalog|ingestion origins):/.test(error.message) ? error.message : "ingestion startup failed");

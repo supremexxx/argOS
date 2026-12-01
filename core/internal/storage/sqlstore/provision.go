@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 	"unicode"
@@ -75,6 +76,16 @@ func NewProvisioner(db *sql.DB, engine string) (*Provisioner, error) {
 // returns Conflict once any organization or user exists. It sets no password,
 // MFA factor or credential.
 func (p *Provisioner) Initialize(ctx context.Context, spec InstanceSpec, actor string) (Instance, error) {
+	return p.create(ctx, spec, actor, true)
+}
+
+// AddOrganization creates a further organization with its first project,
+// environment and owner on an initialized instance. An existing user is reused.
+func (p *Provisioner) AddOrganization(ctx context.Context, spec InstanceSpec, actor string) (Instance, error) {
+	return p.create(ctx, spec, actor, false)
+}
+
+func (p *Provisioner) create(ctx context.Context, spec InstanceSpec, actor string, first bool) (Instance, error) {
 	var empty Instance
 	if err := spec.Validate(); err != nil {
 		return empty, err
@@ -105,8 +116,16 @@ func (p *Provisioner) Initialize(ctx context.Context, spec InstanceSpec, actor s
 	if err != nil {
 		return empty, dbError(ctx, err)
 	}
-	if existing != 0 {
+	if first == (existing != 0) {
 		return empty, platform.Conflict
+	}
+	insertUser := true
+	var known string
+	switch err = tx.QueryRowContext(ctx, `SELECT user_id FROM users WHERE identity_key=$1`, spec.Owner).Scan(&known); {
+	case err == nil:
+		user, insertUser = known, false
+	case !errors.Is(err, sql.ErrNoRows):
+		return empty, dbError(ctx, err)
 	}
 	type statement struct {
 		query string
@@ -116,11 +135,17 @@ func (p *Provisioner) Initialize(ctx context.Context, spec InstanceSpec, actor s
 		{`INSERT INTO organizations(org_id,name) VALUES($1,$2)`, []any{org, spec.Organization}},
 		{`INSERT INTO projects(project_id,org_id,slug) VALUES($1,$2,$3)`, []any{project, org, spec.Project}},
 		{`INSERT INTO environments(project_id,environment_id,name) VALUES($1,$2,$3)`, []any{project, environment, spec.Environment}},
-		{`INSERT INTO users(user_id,identity_key) VALUES($1,$2)`, []any{user, spec.Owner}},
 		{`INSERT INTO memberships(org_id,user_id) VALUES($1,$2)`, []any{org, user}},
 		{`INSERT INTO roles(org_id,role_id,name) VALUES($1,$2,'organization_owner')`, []any{org, role}},
-		{`INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,$3,'instance.init','success',$4,$5)`, []any{org, audit, actor, user, time.Now().UTC().UnixMicro()}},
 	}
+	if insertUser {
+		statements = append([]statement{{`INSERT INTO users(user_id,identity_key) VALUES($1,$2)`, []any{user, spec.Owner}}}, statements...)
+	}
+	action := "organization.create"
+	if first {
+		action = "instance.init"
+	}
+	statements = append(statements, statement{`INSERT INTO audit_logs(org_id,audit_id,actor,action,result,resource,recorded_at) VALUES($1,$2,$3,$4,'success',$5,$6)`, []any{org, audit, actor, action, user, time.Now().UTC().UnixMicro()}})
 	for _, permission := range ownerPermissions {
 		statements = append(statements, statement{`INSERT INTO grants(org_id,project_id,user_id,role_id,permission) VALUES($1,$2,$3,$4,$5)`, []any{org, project, user, role, permission}})
 	}

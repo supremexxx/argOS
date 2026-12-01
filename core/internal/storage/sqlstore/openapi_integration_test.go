@@ -194,6 +194,9 @@ func TestManagementContract(t *testing.T) {
 			call("replayJob", dead, "", "", "token")
 			call("createSession", "", "", fmt.Sprintf(`{"login":"owner@example.test","password":%q,"project_id":%q,"code":%q}`, password, instance.Project, code()), "origin")
 			call("renewSessionMFA", "", "", fmt.Sprintf(`{"code":%q}`, code()), "session")
+			if response := send(operations["createSession"], ids, "", `{"login":"owner@example.test","password":"wrong passphrase entirely","project_id":"`+string(instance.Project)+`"}`, "origin"); response.Code != http.StatusUnauthorized || m.number("SELECT COUNT(*) FROM audit_logs WHERE action='session.password_refused'") != 1 {
+				t.Fatal("refused sign-in not audited", response.Code)
+			}
 			// Signing in over a session replaces it.
 			previous := cookie
 			call("createSession", "", "", fmt.Sprintf(`{"login":"owner@example.test","password":%q,"project_id":%q,"code":%q}`, password, instance.Project, code()), "session")

@@ -125,6 +125,38 @@ func TestInitCommand(t *testing.T) {
 	if err = command(&out, "", "member-assign", "-project", instance.Project, "-login", "dev@example.test", "-role", "root"); err == nil {
 		t.Fatal("unknown role accepted")
 	}
+	out.Reset()
+	if err = command(&out, "", "organization-create", "-organization-name", "Second", "-project-slug", "web", "-environment-name", "production", "-login", "owner@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		operation string
+		flags     []string
+		contains  string
+	}{
+		{"audit-list", []string{"-organization", instance.Organization}, "instance.init"},
+		{"project-export", []string{"-project", instance.Project}, ""},
+		{"project-purge", []string{"-project", instance.Project, "-confirm", "mobile"}, "purged"},
+	} {
+		out.Reset()
+		if err = command(&out, "", check.operation, check.flags...); err != nil || !strings.Contains(out.String(), check.contains) {
+			t.Fatal(check.operation, out.String(), err)
+		}
+	}
+	out.Reset()
+	if err = command(&out, "", "collection-create", "-project", instance.Project, "-environment", instance.Environment, "-expires", expires); err != nil {
+		t.Fatal(err)
+	}
+	var made struct {
+		ID string `json:"id"`
+	}
+	if err = json.Unmarshal(out.Bytes(), &made); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err = command(&out, "", "collection-rotate", "-project", instance.Project, "-token-id", made.ID, "-expires", expires, "-overlap", "1h"); err != nil || !strings.Contains(out.String(), "argos_ingest_") {
+		t.Fatal("rotation", out.String(), err)
+	}
 	for _, incomplete := range []string{"project-create", "project-list", "environment-create", "environment-list", "member-assign", "member-remove", "member-list"} {
 		if err = command(&out, "", incomplete); err == nil {
 			t.Fatal("missing flags accepted", incomplete)

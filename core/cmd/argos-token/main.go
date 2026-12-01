@@ -31,23 +31,31 @@ var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 
 // required lists, per operation, the flags that must be present and well formed.
 var required = map[string][]string{
-	"init":               {"organization-name", "project-slug", "environment-name", "login"},
-	"project-create":     {"organization", "user", "project-slug", "environment-name"},
-	"project-list":       {"organization"},
-	"environment-create": {"project", "environment-name"},
-	"environment-list":   {"project"},
-	"member-assign":      {"project", "login", "role"},
-	"member-remove":      {"project", "login"},
-	"member-list":        {"project"},
-	"create":             {"project", "user"},
-	"list":               {"project", "user"},
-	"revoke":             {"project", "token-id"},
-	"mfa-enroll":         {"organization", "user"},
-	"mfa-reset":          {"organization", "user"},
-	"password-set":       {"user"},
-	"collection-create":  {"project", "environment"},
-	"collection-list":    {"project"},
-	"collection-revoke":  {"project", "token-id"},
+	"init":                {"organization-name", "project-slug", "environment-name", "login"},
+	"organization-create": {"organization-name", "project-slug", "environment-name", "login"},
+	"token-rotate":        {"project", "token-id"},
+	"collection-rotate":   {"project", "token-id"},
+	"mfa-rekey":           {},
+	"audit-list":          {"organization"},
+	"project-export":      {"project"},
+	"event-delete":        {"project", "event"},
+	"project-purge":       {"project", "confirm"},
+	"project-create":      {"organization", "user", "project-slug", "environment-name"},
+	"project-list":        {"organization"},
+	"environment-create":  {"project", "environment-name"},
+	"environment-list":    {"project"},
+	"member-assign":       {"project", "login", "role"},
+	"member-remove":       {"project", "login"},
+	"member-list":         {"project"},
+	"create":              {"project", "user"},
+	"list":                {"project", "user"},
+	"revoke":              {"project", "token-id"},
+	"mfa-enroll":          {"organization", "user"},
+	"mfa-reset":           {"organization", "user"},
+	"password-set":        {"user"},
+	"collection-create":   {"project", "environment"},
+	"collection-list":     {"project"},
+	"collection-revoke":   {"project", "token-id"},
 }
 
 func usage() error {
@@ -61,7 +69,7 @@ func usage() error {
 
 func validFlag(name, value string) bool {
 	switch name {
-	case "organization-name", "project-slug", "environment-name", "role":
+	case "organization-name", "project-slug", "environment-name", "role", "confirm":
 		return sqlstore.ValidLabel(value)
 	case "login":
 		return sqlstore.ValidLogin(value)
@@ -71,11 +79,15 @@ func validFlag(name, value string) bool {
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, output io.Writer, input io.Reader, uid int) error {
+	getenv, err := platform.ResolveSecrets(getenv)
+	if err != nil {
+		return errors.New("invalid secret setting")
+	}
 	if len(args) == 0 {
 		return usage()
 	}
 	operation := args[0]
-	if required[operation] == nil {
+	if _, ok := required[operation]; !ok {
 		return usage()
 	}
 	flags := flag.NewFlagSet("argos-token "+operation, flag.ContinueOnError)
@@ -93,6 +105,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	environmentName := flags.String("environment-name", "", "name of the new environment")
 	login := flags.String("login", "", "lowercase login of a member")
 	role := flags.String("role", "", "viewer, developer, project_admin or organization_owner")
+	event := flags.String("event", "", "event ID")
+	confirm := flags.String("confirm", "", "project slug, to confirm erasing its data")
+	overlap := flags.Duration("overlap", 24*time.Hour, "how long a rotated credential keeps working, up to 720h")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -106,8 +121,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	}
 	spec := sqlstore.InstanceSpec{Organization: *orgName, Project: *slug, Environment: *environmentName, Owner: *login}
 	var expires time.Time
-	var err error
-	if operation == "create" || operation == "collection-create" {
+	switch operation {
+	case "create", "collection-create", "token-rotate", "collection-rotate":
 		expires, err = time.Parse(time.RFC3339, *expiry)
 		if err != nil {
 			return errors.New("valid expiry required")
@@ -170,6 +185,74 @@ func run(ctx context.Context, args []string, getenv func(string) string, output 
 	}
 	actor := fmt.Sprintf("local-uid:%d", uid)
 	switch operation {
+	case "organization-create":
+		provisioner, err := sqlstore.NewProvisioner(db, *engine)
+		if err != nil {
+			return err
+		}
+		created, err := provisioner.AddOrganization(ctx, spec, actor)
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", operation, platform.Public(err))
+		}
+		return json.NewEncoder(output).Encode(created)
+	case "token-rotate", "collection-rotate":
+		kind := "token"
+		if operation == "collection-rotate" {
+			kind = "ingestion"
+		}
+		rotated, err := admin.Rotate(ctx, platform.Project(*project), *tokenID, kind, actor, expires, *overlap)
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", operation, platform.Public(err))
+		}
+		if err = json.NewEncoder(output).Encode(rotated); err != nil {
+			return errors.New("credential rotated but output failed; revoke the new credential")
+		}
+		return nil
+	case "mfa-rekey":
+		var services [2]*sqlstore.MFA
+		for i, name := range []string{"ARGOS_MFA_KEY", "ARGOS_MFA_KEY_NEW"} {
+			key, err := base64.RawStdEncoding.Strict().DecodeString(getenv(name))
+			if err != nil || len(key) != 32 {
+				return fmt.Errorf("invalid %s", name)
+			}
+			if services[i], err = sqlstore.NewMFA(db, key); err != nil {
+				return err
+			}
+		}
+		changed, err := services[0].Rekey(ctx, services[1], actor)
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", operation, platform.Public(err))
+		}
+		return json.NewEncoder(output).Encode(map[string]int{"factors": changed})
+	case "audit-list", "project-export", "event-delete", "project-purge":
+		data, err := sqlstore.NewDataAdmin(db)
+		if err != nil {
+			return err
+		}
+		switch operation {
+		case "audit-list":
+			var entries []sqlstore.AuditEntry
+			if entries, err = data.Audit(ctx, *org, 1000); err == nil {
+				err = json.NewEncoder(output).Encode(entries)
+			}
+		case "project-export":
+			_, err = data.Export(ctx, platform.Project(*project), actor, func(body string) error {
+				_, err := fmt.Fprintln(output, body)
+				return err
+			})
+		case "event-delete":
+			if err = data.DeleteEvent(ctx, platform.Project(*project), *event, actor); err == nil {
+				err = json.NewEncoder(output).Encode(map[string]string{"event_id": *event, "status": "deleted"})
+			}
+		default:
+			if err = data.PurgeProject(ctx, platform.Project(*project), *confirm, actor); err == nil {
+				err = json.NewEncoder(output).Encode(map[string]string{"project_id": *project, "status": "purged"})
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("%s failed: %s", operation, platform.Public(err))
+		}
+		return nil
 	case "init":
 		provisioner, err := sqlstore.NewProvisioner(db, *engine)
 		if err != nil {
