@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "platform": "android",
+  "date": "2026-12-01",
+  "commit": "7d9c08f+changes",
+  "profile": "full",
+  "runs": 100,
+  "idleRuns": 3,
+  "idle": 60,
+  "events": 1000,
+  "device": {
+    "kind": "emulator",
+    "name": "argos_api36",
+    "system": "Android 16 (API 36)",
+    "architecture": "arm64-v8a",
+    "build": "benchmark (not debuggable, not shrunk)",
+    "host": {
+      "model": "Mac16,12",
+      "cpu": "Apple M4",
+      "system": "macOS 27.2.1"
+    }
+  },
+  "summary": {
+    "off": {
+      "startupMs": {
+        "n": 100,
+        "min": 23,
+        "p50": 32,
+        "p95": 39,
+        "max": 44
+      },
+      "footprintStartBytes": {
+        "n": 100,
+        "min": 19700736,
+        "p50": 19973120,
+        "p95": 20043776,
+        "max": 20071424
+      },
+      "footprintLoadedPeakBytes": {
+        "n": 100,
+        "min": 19700736,
+        "p50": 19973120,
+        "p95": 20043776,
+        "max": 20071424
+      },
+      "footprintLoadedBytes": {
+        "n": 100,
+        "min": 19680256,
+        "p50": 19944448,
+        "p95": 20018176,
+        "max": 20051968
+      },
+      "idleCpuPercent": {
+        "n": 3,
+        "min": 0.001666628877384615,
+        "p50": 0.003332769429467967,
+        "p95": 0.006666133437653389,
+        "max": 0.006666133437653389
+      }
+    },
+    "on": {
+      "startupMs": {
+        "n": 100,
+        "min": 25,
+        "p50": 34,
+        "p95": 45,
+        "max": 62
+      },
+      "initMs": {
+        "n": 100,
+        "min": 5.982625,
+        "p50": 6.808834,
+        "p95": 15.179042,
+        "max": 20.309459
+      },
+      "footprintStartBytes": {
+        "n": 100,
+        "min": 21968896,
+        "p50": 22072320,
+        "p95": 22125568,
+        "max": 22159360
+      },
+      "footprintLoadedPeakBytes": {
+        "n": 100,
+        "min": 25092096,
+        "p50": 25391104,
+        "p95": 25589760,
+        "max": 25640960
+      },
+      "footprintLoadedBytes": {
+        "n": 100,
+        "min": 23789568,
+        "p50": 23933952,
+        "p95": 24044544,
+        "max": 24168448
+      },
+      "captureMicrosP50": {
+        "n": 100,
+        "min": 1400.209,
+        "p50": 1440.25,
+        "p95": 1544.292,
+        "max": 1896.334
+      },
+      "captureMicrosP95": {
+        "n": 100,
+        "min": 1867.917,
+        "p50": 1943.125,
+        "p95": 2365.458,
+        "max": 4611.667
+      },
+      "idleCpuPercent": {
+        "n": 3,
+        "min": 0.03166407576052811,
+        "p50": 0.038330941144654775,
+        "p95": 0.03999932577003151,
+        "max": 0.03999932577003151
+      }
+    }
+  }
+}

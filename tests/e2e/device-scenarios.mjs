@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer, request } from "node:https";
@@ -69,7 +70,8 @@ async function startProxy(port, tls, upstream) {
     incoming.on("end", () => {
       const body = Buffer.concat(chunks);
       const fault = faults.shift();
-      const exchange = { encoding: incoming.headers["content-encoding"], events: JSON.parse(exchangeText(body, incoming.headers["content-encoding"])).events.length };
+      const text = exchangeText(body, incoming.headers["content-encoding"]);
+      const exchange = { encoding: incoming.headers["content-encoding"], events: JSON.parse(text).events.length, bytes: body.length, rawBytes: Buffer.byteLength(text) };
       exchanges.push(exchange);
       if (fault?.redirect) {
         outgoing.writeHead(307, { location: fault.redirect }).end();
@@ -113,8 +115,8 @@ const measureCatalog = {
   "payload.metric": ["startup.cold", "frames.slow", "frames.frozen", "memory.peak", "memory.warnings", "cpu.usage"],
   "payload.unit": ["ms", "%", "bytes", "1"],
   // Spans, flows and named events.
-  "payload.name": ["checkout", "payment", "tapped"], "payload.definition": ["onboarding"], "payload.version": ["1"],
-  "payload.step": ["profile", "avatar"]
+  "payload.name": ["checkout", "payment", "tapped", "events.captured", "events.lost", "queue.pending", "storage.failures", "delivery.failures", "init.ms", "config.version", "config.sync_age_s"],
+  "payload.definition": ["onboarding"], "payload.version": ["1"], "payload.step": ["profile", "avatar"]
 };
 
 export function deviceScenarios(driver) {
@@ -580,10 +582,85 @@ export function deviceScenarios(driver) {
       assert.equal(await measured(), before + 3);
     });
 
+    // What the app gave up, apart from what it chose not to keep.
+    const lostOf = result => Object.keys(result.losses).filter(code => code !== "sampled_out");
+
+    await t.test("the counters of the SDK are sent once when the app goes to the background, if asked", async () => {
+      await direct();
+      const before = new Set((await stored()).map(row => row.id));
+      const counted = { ARGOS_KEY: currentKey, ARGOS_LIFECYCLE: "true", ARGOS_SELF_DIAGNOSTICS: "true" };
+      const running = driver.launch(settings("session", counted));
+      await running.result;
+      driver.background();
+      await delay(3000);
+      await running.kill();
+      assert.equal((await scenario("deliver", counted)).pending, 0);
+      const added = (await stored()).filter(row => !before.has(row.id)).map(row => row.event).filter(event => event.event_type === "sdk.diagnostic");
+      assert.deepEqual(added.map(event => event.payload.name).sort(),
+        ["delivery.failures", "events.captured", "events.lost", "init.ms", "queue.pending", "storage.failures"], "one event for each counter");
+      for (const event of added) {
+        assert.ok(typeof event.payload.value === "number" && event.payload.value >= 0, event.payload.name);
+        assert.equal(event.session_id, undefined, "a counter belongs to no session");
+      }
+      const value = name => added.find(event => event.payload.name === name).payload.value;
+      assert.ok(value("init.ms") > 0 && value("init.ms") < 5000, "init.ms is " + value("init.ms"));
+      assert.deepEqual([value("storage.failures"), value("events.lost")], [0, 0], "sampling is not a loss");
+      assert.ok(value("events.captured") >= 1, "the session of the run was counted");
+    });
+
+    await t.test("an app killed in the middle of its writes loses nothing it had committed and starts again", async () => {
+      // Nothing is delivered until the survivors are counted.
+      await stopGateway();
+      const burst = { ARGOS_KEY: currentKey, ARGOS_COUNT: 20000, ARGOS_DELIVER: "false" };
+      const before = await received();
+      // The database and its journal or write-ahead log: where a write lands depends on the system.
+      const size = () => driver.queueFiles().filter(file => file.name.startsWith("queue.sqlite3")).reduce((sum, file) => sum + file.content.length, 0);
+      const known = new Set((await stored()).map(row => row.id));
+      for (let round = 1; round <= 3; round++) {
+        const base = size();
+        const running = driver.launch(settings("burst", burst));
+        running.result.catch(() => {});
+        // Once the queue has grown, so that the kill finds it being written.
+        await until(() => size() >= base + 120000, "writes", 120);
+        await running.abort();
+      }
+      const held = driver.launch(settings("hold", { ARGOS_KEY: currentKey, ARGOS_COUNT: 0 }));
+      const opened = await held.result;
+      await held.kill();
+      assert.deepEqual([opened.state, opened.storageFailures, opened.losses.queue_corrupt], ["running", 0, undefined], "the queue opens");
+      // What was committed is there, and not every event the app meant to write.
+      assert.ok(opened.pending > 1 && opened.pending < 3 * 20000 + 1, "pending " + opened.pending);
+      await direct();
+      const delivered = await scenario("deliver", { ARGOS_KEY: currentKey });
+      assert.deepEqual([delivered.pending, lostOf(delivered), delivered.storageFailures], [0, [], 0]);
+      assert.equal(await received(), before + opened.pending, "each surviving event arrives once");
+      const added = (await stored()).filter(row => !known.has(row.id)).map(row => row.event);
+      assert.equal(added.length, opened.pending, "nothing else arrived");
+      // A session that an earlier test left open may end in the first run.
+      const kinds = [...new Set(added.map(event => event.event_type + ":" + (event.payload.category ?? "")))].filter(kind => kind !== "session.end:").sort();
+      assert.deepEqual(kinds, ["error.handled:", "log.entry:checkout"]);
+      assert.ok((await stored()).every(row => !row.text.includes(privateText)), "nothing private reached the server");
+    });
+
+    await t.test("a thousand events cost this many bytes on the wire", async () => {
+      await proxied();
+      const before = await received();
+      const result = await scenario("burst", { ARGOS_KEY: currentKey, ARGOS_COUNT: 1000 });
+      assert.deepEqual([result.pending, lostOf(result), result.storageFailures], [0, [], 0]);
+      assert.equal(await received(), before + 1000);
+      const sent = proxy.exchanges.filter(exchange => exchange.status === 200);
+      const total = key => sent.reduce((sum, exchange) => sum + exchange[key], 0);
+      assert.equal(total("events"), 1000);
+      assert.ok(total("bytes") < total("rawBytes") / 2, "compression pays");
+      const traffic = { platform: driver.platform, engine, events: 1000, requests: sent.length, wireBytes: total("bytes"), rawBytes: total("rawBytes") };
+      t.diagnostic(JSON.stringify(traffic));
+      if (process.env.ARGOS_BENCH_OUT && engine === "sqlite3") writeFileSync(process.env.ARGOS_BENCH_OUT, JSON.stringify(traffic, null, 2) + "\n");
+    });
+
     await t.test("the processed errors are read as incidents", async () => {
       await direct();
       const total = await received();
-      await until(async () => await count("SELECT COUNT(*) AS n FROM jobs WHERE state='succeeded'") === total, "every job");
+      await until(async () => await count("SELECT COUNT(*) AS n FROM jobs WHERE state='succeeded'") === total, "every job (" + total + " events)", 300);
       assert.ok((await stored()).every(row => !row.text.includes(privateText)));
       const issueOf = async id => (await query("SELECT issue_id FROM issue_occurrences WHERE project_id=$1 AND event_id=$2", [projectID, id]))[0].issue_id;
       const events = await stored();

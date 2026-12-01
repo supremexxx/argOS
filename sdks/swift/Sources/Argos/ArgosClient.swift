@@ -73,6 +73,18 @@ public final class ArgosClient: @unchecked Sendable {
     /// Nothing is read before this, in Unix milliseconds.
     private var configurationDue: Int64 = 0
     private let readsConfiguration: Bool
+    private let sendsDiagnostics: Bool
+    /// Events handed to the queue, and requests that got no answer or an error.
+    private var captured = 0
+    private var deliveryFailures = 0
+    /// What creating and starting the client took, in nanoseconds.
+    private var initNanoseconds: UInt64 = 0
+    /// When the server last answered a read of the configuration, and when the
+    /// counters were last reported, in Unix milliseconds.
+    private var configurationSyncedAt: Int64?
+    private var diagnosticsSentAt: Int64?
+    /// What the queue had given up before this run, so that losses are of this run.
+    private var lostAtStart = 0
     /// The period in the foreground being measured.
     private var period: PerformancePeriod?
     /// The open flows, kept with the queue.
@@ -96,11 +108,14 @@ public final class ArgosClient: @unchecked Sendable {
     private static let reportedNote = "diagnostics_seen"
     private static let hangPatience: TimeInterval = 1
     private static let networkLoss = "rate_limited"
+    private static let sampledOut = "sampled_out"
+    private static let diagnosticsNote = "diagnostics_sent"
     private static let flowsNote = "flows"
     private static let configurationNote = "remote_config"
     private static let configurationInterval: Int64 = 6 * 3600 * 1000
     private static let configurationRetry: Int64 = 15 * 60 * 1000
     private static let hexDigits = 32
+    private static let diagnosticsInterval: Int64 = 3600 * 1000
     /// How many delivered diagnostics are remembered.
     static let reportedLimit = 128
 
@@ -121,10 +136,11 @@ public final class ArgosClient: @unchecked Sendable {
 
     /// Reports an invalid configuration. Nothing is read or written until `start`.
     public convenience init(configuration: ArgosConfiguration) throws {
+        let began = DispatchTime.now().uptimeNanoseconds
         guard let settings = configuration.destination else {
             try self.init(configuration: configuration, queue: MemoryEventQueue(), observesLifecycle: true,
                           diagnostics: Self.systemDiagnostics(configuration), watchesMainThread: true,
-                          performance: Self.systemPerformance(configuration))
+                          performance: Self.systemPerformance(configuration), began: began)
             return
         }
         let destination = try Destination(settings)
@@ -133,7 +149,7 @@ public final class ArgosClient: @unchecked Sendable {
                       transport: HTTPSTransport(destination: destination), directory: directory,
                       flushInterval: Double(Delivery.flushMilliseconds) / 1000, observesLifecycle: true,
                       diagnostics: Self.systemDiagnostics(configuration), watchesMainThread: true,
-                      performance: Self.systemPerformance(configuration))
+                      performance: Self.systemPerformance(configuration), began: began)
     }
 
     private static func systemPerformance(_ configuration: ArgosConfiguration) -> (any PerformanceSource)? {
@@ -158,7 +174,7 @@ public final class ArgosClient: @unchecked Sendable {
          now: @escaping @Sendable () -> Date = { Date() }, makeID: @escaping @Sendable () -> UUID = { UUID() },
          random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) },
          diagnostics: (any DiagnosticSource)? = nil, watchesMainThread: Bool = false,
-         performance: (any PerformanceSource)? = nil) throws {
+         performance: (any PerformanceSource)? = nil, began: UInt64 = DispatchTime.now().uptimeNanoseconds) throws {
         var vocabulary = configuration.catalog
         func allow(_ path: String, _ value: String) {
             var values = vocabulary[path] ?? []
@@ -175,6 +191,7 @@ public final class ArgosClient: @unchecked Sendable {
         allow("sdk.name", Self.sdkName)
         allow("sdk.version", Self.sdkVersion)
         allow("payload.category", Self.defaultCategory)
+        if configuration.sendDiagnostics { ArgosDiagnostic.names.forEach { allow("payload.name", $0) } }
         SessionMachine.endReasons.forEach { allow("payload.end_reason", $0) }
         if configuration.trackLifecycle { Self.lifecycleBreadcrumbs.forEach { allow("breadcrumbs[].name", $0) } }
         if configuration.deviceContext { DeviceContext.fields.forEach { allow("device", $0) } }
@@ -216,6 +233,7 @@ public final class ArgosClient: @unchecked Sendable {
         effective = EffectiveConfiguration(asked: modules, traceSampleRate: configuration.traceSampleRate,
                                            networkEventsPerMinute: configuration.networkEventsPerMinute, remote: nil)
         readsConfiguration = configuration.remoteConfiguration && transport != nil
+        sendsDiagnostics = configuration.sendDiagnostics
         routes = catalog.values("payload.route")
         destination = configuration.destination.flatMap { try? Destination($0).url }
         guard configuration.sessionTimeout >= 1, configuration.sessionTimeout <= 366 * 24 * 3600 else {
@@ -241,6 +259,7 @@ public final class ArgosClient: @unchecked Sendable {
         self.now = now
         self.makeID = makeID
         self.random = random
+        initNanoseconds = DispatchTime.now().uptimeNanoseconds &- began
     }
 
     deinit {
@@ -257,6 +276,7 @@ public final class ArgosClient: @unchecked Sendable {
     /// Opens the queue and starts collection when consent allows it. Further
     /// calls change nothing, and a stopped client stays stopped.
     public func start() {
+        let began = DispatchTime.now().uptimeNanoseconds
         let started = lock.withLock {
             guard phase == .uninitialized else { return false }
             phase = .started
@@ -264,6 +284,7 @@ public final class ArgosClient: @unchecked Sendable {
             loadConfiguration()
             beginSessions()
             if transport != nil, flushInterval > 0 { ticker = makeTicker() }
+            initNanoseconds &+= DispatchTime.now().uptimeNanoseconds &- began
             return true
         }
         guard started else { return }
@@ -393,6 +414,7 @@ public final class ArgosClient: @unchecked Sendable {
         lock.withLock {
             inForeground = false
             endPeriod()
+            reportDiagnostics()
             guard tracksLifecycle, sessions?.foreground == true else { return }
             leaveBreadcrumb(Self.lifecycleBreadcrumbs[1])
             drive(.background)
@@ -470,10 +492,8 @@ public final class ArgosClient: @unchecked Sendable {
                 }?.event
                 seen.append(diagnostic.fingerprint)
                 seen.removeFirst(max(0, seen.count - Self.reportedLimit))
-                guard write({
-                    try queue.commit(event.map { [$0] } ?? [], session: .keep,
-                                     notes: [Self.reportedNote: seen.joined(separator: " ")])
-                }) != nil else { return }
+                guard store(event.map { [$0] } ?? [], session: .keep,
+                            notes: [Self.reportedNote: seen.joined(separator: " ")]) != nil else { return }
             }
         }
     }
@@ -557,7 +577,7 @@ public final class ArgosClient: @unchecked Sendable {
         let flowsChanged = state != flows
         guard !events.isEmpty || result.state.session != current.session || flowsChanged else { return }
         let notes = flowsChanged ? [Self.flowsNote: String(decoding: state.json.encoded(), as: UTF8.self)] : [:]
-        if write({ try queue.commit(events, session: .save(result.state.session), notes: notes) }) != nil { flows = state }
+        if store(events, session: .save(result.state.session), notes: notes) != nil { flows = state }
     }
 
     public func status() -> ArgosStatus {
@@ -565,7 +585,9 @@ public final class ArgosClient: @unchecked Sendable {
             var losses = queue.losses
             for (code, count) in dropped { losses[code, default: 0] += count }
             return ArgosStatus(state: currentState, consent: consent, pending: queue.pending, losses: losses,
-                               storageFailures: storageFailures, suspended: suspended, configurationVersion: kept?.version ?? 0)
+                               storageFailures: storageFailures, suspended: suspended, configurationVersion: kept?.version ?? 0,
+                               captured: captured, deliveryFailures: deliveryFailures,
+                               initializationMilliseconds: Double(initNanoseconds) / 1_000_000)
         }
     }
 
@@ -628,7 +650,7 @@ public final class ArgosClient: @unchecked Sendable {
         let events = measures.compactMap { measure in
             build(around, at: time, queuedAt: Self.milliseconds(time)) { Self.fill(&$0, with: measure) }?.event
         }
-        if !events.isEmpty { _ = write { try queue.commit(events, session: .keep) } }
+        if !events.isEmpty { _ = store(events, session: .keep) }
     }
 
     /// The lock is held.
@@ -719,6 +741,7 @@ public final class ArgosClient: @unchecked Sendable {
             switch response.status {
             case 200:
                 configurationDue = time + Self.configurationInterval
+                configurationSyncedAt = time
                 guard let document = RemoteConfiguration.read(response.body, keptVersion: kept?.version ?? 0) else { return }
                 // The same document again changes nothing.
                 guard kept != document else { return }
@@ -729,6 +752,7 @@ public final class ArgosClient: @unchecked Sendable {
             // A server with no document for this project, or no such route.
             case 404:
                 configurationDue = time + Self.configurationInterval
+                configurationSyncedAt = time
             default:
                 break
             }
@@ -857,7 +881,7 @@ public final class ArgosClient: @unchecked Sendable {
         let admitted = lock.withLock { () -> Bool? in
             guard call.recording, collecting, epoch == consentEpoch, allows("traces") else { return nil }
             if call.sampled { return true }
-            dropped["sampled_out", default: 0] += 1
+            dropped[Self.sampledOut, default: 0] += 1
             return false
         }
         guard admitted == true else { return nil }
@@ -925,7 +949,7 @@ public final class ArgosClient: @unchecked Sendable {
             update = .save(next.session)
         }
         let note = String(decoding: result.state.json.encoded(), as: UTF8.self)
-        guard let held = write({ try queue.commit(built.map(\.event), session: update, notes: [Self.flowsNote: note]) }) else { return nil }
+        guard let held = store(built.map(\.event), session: update, notes: [Self.flowsNote: note]) else { return nil }
         // The state is written whether or not every event could be held.
         flows = result.state
         return held ? built.first?.id : nil
@@ -967,8 +991,53 @@ public final class ArgosClient: @unchecked Sendable {
                 sessions = next
                 update = .save(next.session)
             }
-            return write { try queue.commit([built.event], session: update) } == true ? built.id : nil
+            return store([built.event], session: update) == true ? built.id : nil
         } ?? nil
+    }
+
+    /// Queues events and counts them. The lock is held.
+    private func store(_ events: [PendingEvent], session: SessionUpdate, notes: [String: String] = [:]) -> Bool? {
+        let held = write { try queue.commit(events, session: session, notes: notes) }
+        if held != nil { captured += events.count }
+        return held
+    }
+
+    /// Queues one `sdk.diagnostic` event for each counter, at most once an hour. They
+    /// belong to no session and are not themselves counted. The lock is held.
+    private func reportDiagnostics() {
+        guard sendsDiagnostics, collecting, ready() else { return }
+        let time = Self.milliseconds(now())
+        // Once an hour for the install, not for the process: the time is kept with the queue.
+        if diagnosticsSentAt == nil { diagnosticsSentAt = write { try queue.note(Self.diagnosticsNote) }.flatMap { $0 }.flatMap { Int64($0) } }
+        if let sent = diagnosticsSentAt, time >= sent, time - sent < Self.diagnosticsInterval { return }
+        let lost = max(0, Self.lost(queue.losses) - lostAtStart + Self.lost(dropped))
+        var counters: [(name: String, value: Double)] = [
+            ("events.captured", Double(captured)), ("events.lost", Double(lost)), ("queue.pending", Double(queue.pending)),
+            ("storage.failures", Double(storageFailures)), ("delivery.failures", Double(deliveryFailures)),
+            ("init.ms", (Double(initNanoseconds) / 10_000).rounded() / 100)
+        ]
+        if readsConfiguration {
+            counters.append(("config.version", Double(kept?.version ?? 0)))
+            if let synced = configurationSyncedAt { counters.append(("config.sync_age_s", Double(max(0, time - synced) / 1000))) }
+        }
+        let date = now()
+        let current = context()
+        let alone = Context(epoch: current.epoch, sessionID: nil, breadcrumbs: [], attributes: [:], device: nil)
+        let events = counters.compactMap { counter in
+            build(alone, at: date, queuedAt: time) { event in
+                event.append("payload", .object(["name": .string(counter.name), "value": .number(counter.value)]))
+                return "sdk.diagnostic"
+            }?.event
+        }
+        // The time is written with the events, so that a failed write does not hold back the next try.
+        if !events.isEmpty, write({ try queue.commit(events, session: .keep, notes: [Self.diagnosticsNote: String(time)]) }) != nil {
+            diagnosticsSentAt = time
+        }
+    }
+
+    /// What was given up, apart from what was chosen not to be kept.
+    private static func lost(_ losses: [String: Int]) -> Int {
+        losses.filter { $0.key != sampledOut }.values.reduce(0, +)
     }
 
     /// The lock is held.
@@ -1025,6 +1094,7 @@ public final class ArgosClient: @unchecked Sendable {
             try queue.open()
             // Retention also applies to what is never sent.
             try queue.expire(queuedAtOrBefore: Self.milliseconds(now()) - Delivery.retentionMilliseconds)
+            lostAtStart = Self.lost(queue.losses)
         } catch {
             storageFailures += 1
             queue.close()
@@ -1174,6 +1244,7 @@ public final class ArgosClient: @unchecked Sendable {
             }
         }
         guard write({ try queue.apply(changes) }) != nil else { return nil }
+        if response == nil || response.map({ $0.status == 429 || (500...599).contains($0.status) }) == true { deliveryFailures += 1 }
         // An unreachable or overloaded server gets no further request now, and
         // after 429 or 503 none before the retry it asked for.
         if let status = response?.status {

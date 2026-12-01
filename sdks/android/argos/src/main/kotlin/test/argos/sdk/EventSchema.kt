@@ -14,7 +14,7 @@ internal object EventSchema {
     private val confidences = setOf("low", "medium", "high")
     private val types = setOf("error.exception", "error.handled", "log.entry", "navigation.screen") +
         sessionStates.keys + setOf("lifecycle.foreground", "lifecycle.background") + crashes +
-        setOf("network.request", "network.failure", "trace.span", "custom.event") +
+        setOf("network.request", "network.failure", "trace.span", "custom.event", "sdk.diagnostic") +
         listOf("start", "step", "complete", "abandon").map { "flow.$it" } +
         listOf("startup", "render", "memory", "cpu").map { "performance.$it" }
     private val method = Regex("[A-Z]+")
@@ -49,6 +49,7 @@ internal object EventSchema {
         if (type == "trace.span") return span(event, payload)
         if (type.startsWith("flow.")) return flow(payload, type.removePrefix("flow."))
         if (type == "custom.event") return text(payload["name"], ::isName)
+        if (type == "sdk.diagnostic") return text(payload["name"], ::isName) && number(payload["value"]) { it >= 0 }
         if (type.startsWith("network.")) return network(payload, type == "network.request")
         if (type.startsWith("performance.")) return measure(payload)
         return error(payload, type == "error.handled")

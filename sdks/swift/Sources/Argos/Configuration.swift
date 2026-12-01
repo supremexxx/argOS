@@ -85,6 +85,10 @@ public struct ArgosConfiguration: Sendable {
     /// Reads the configuration the server gives this project's SDKs, which can
     /// only switch modules off and lower limits.
     public var remoteConfiguration: Bool
+    /// Reports counters about the SDK itself, as `sdk.diagnostic` events, when the
+    /// application goes to the background and at most once an hour. List their
+    /// names under `payload.name`; `ArgosDiagnostic.names` has them all.
+    public var sendDiagnostics: Bool
 
     public init(application: ArgosApplication, catalog: [String: [String]] = [:], consent: Bool = false,
                 destination: ArgosDestination? = nil, captureUncaughtExceptions: Bool = false,
@@ -92,7 +96,8 @@ public struct ArgosConfiguration: Sendable {
                 sessionTimeout: TimeInterval = 30 * 60, captureSystemDiagnostics: Bool = false,
                 detectHangs: Bool = false, hangThreshold: TimeInterval = 5, captureNetwork: Bool = false,
                 networkEventsPerMinute: Int = 600, capturePerformance: Bool = false, captureTraces: Bool = false,
-                traceSampleRate: Double = 1, captureFlows: Bool = false, remoteConfiguration: Bool = false) {
+                traceSampleRate: Double = 1, captureFlows: Bool = false, remoteConfiguration: Bool = false,
+                sendDiagnostics: Bool = false) {
         self.application = application
         self.catalog = catalog
         self.consent = consent
@@ -112,6 +117,7 @@ public struct ArgosConfiguration: Sendable {
         self.traceSampleRate = traceSampleRate
         self.captureFlows = captureFlows
         self.remoteConfiguration = remoteConfiguration
+        self.sendDiagnostics = sendDiagnostics
     }
 }
 
@@ -164,4 +170,20 @@ public struct ArgosStatus: Sendable, Equatable {
     public let suspended: Bool
     /// The version of the server's configuration in force, or 0 for none.
     public let configurationVersion: Int
+    /// Events handed to the queue since the client started, whether or not it
+    /// could keep them.
+    public let captured: Int
+    /// Requests to the server that got no answer or an error.
+    public let deliveryFailures: Int
+    /// What creating and starting the client took, in milliseconds.
+    public let initializationMilliseconds: Double
+}
+
+/// The counters sent when `sendDiagnostics` is on, as the `payload.name` of an
+/// `sdk.diagnostic` event.
+public enum ArgosDiagnostic {
+    public static let names = [
+        "events.captured", "events.lost", "queue.pending", "storage.failures", "delivery.failures", "init.ms",
+        "config.version", "config.sync_age_s"
+    ]
 }

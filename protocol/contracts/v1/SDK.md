@@ -74,6 +74,7 @@ any state --shutdown--> stopped
 | network capture, performance measures, traces, flows | Default to false |
 | trace sample rate | 1; from 0 to 1 |
 | remote configuration | Defaults to false |
+| the SDK's own counters | Default to false |
 | network events a minute | 600; from 1 to 6,000 |
 
 The application fields, the SDK name and version, the default log category `app`, the session end reasons and, with lifecycle tracking, the breadcrumbs `app.foreground` and `app.background` are build constants: the SDK lists them in its catalog itself. With system diagnostics or hang detection, so are the [crash categories, sources and thread names](#crashes-and-hangs) it writes, and it allows build identifiers. With network capture, so are the failure categories, and with performance measures the metric names, units and methods it writes. The names of spans, flows, flow versions, steps and custom events are the integration's to list. The server filters again with its own catalog, so a value must be listed on both sides. An invalid configuration is reported when the client is created.
@@ -181,6 +182,15 @@ Read only when the integration asks, with consent, from a destination.
 - The modules it can switch off are `network`, `performance`, `traces`, `flows`, `hangs` and `diagnostics`. It switches nothing on, and a limit is the lower of the application's and the document's.
 - The last valid document is kept with the queue and applied before collection begins, so that what it switched off never starts. A newer document replaces it, and one without restrictions lifts them. Withdrawing consent forgets it.
 
+## The SDK's own counters
+
+When the integration asks, the SDK reports counters about itself as `sdk.diagnostic` events (payload `name` and `value`, a number of at least 0), so that a project can tell whether its SDK works. They hold no event content and no identifier.
+
+- One event for each counter, when the application goes to the background and at most once an hour for the installation, not for each process: the time is kept with the queue. They belong to no session and do not count as captured; the queue gives them up first, with the other measures, and then they count as lost like any event.
+- The names add eight values to the `payload.name` list of the catalog, which holds at most 100.
+- The names are build constants that the SDK lists itself: `events.captured` (events handed to the queue since the client started, whether or not it could keep them), `events.lost` (events given up since this process started, by any reason but sampling), `queue.pending`, `storage.failures`, `delivery.failures` (delivery requests with no answer, a 429 or a 5xx answer), `init.ms` (creating and starting the client, in milliseconds), and, with remote configuration, `config.version` and, once the server has answered, `config.sync_age_s`.
+- Collection and consent rules apply: nothing is sent without consent. A remote configuration does not switch them off: only the application's own setting does.
+
 ## Local queue and delivery
 
 | Limit | Default |
@@ -195,7 +205,7 @@ When the queue is full, network, performance and trace events are dropped first,
 
 ## Status
 
-`status` reports the state, consent, number of pending events, losses by reason, storage failures and, once delivery exists, whether the key is suspended. It never contains event content or secrets.
+`status` reports the state, consent, number of pending events, losses by reason, storage failures, the events captured, the requests that failed, how long starting took and, once delivery exists, whether the key is suspended. It never contains event content or secrets.
 
 ## Conformance
 

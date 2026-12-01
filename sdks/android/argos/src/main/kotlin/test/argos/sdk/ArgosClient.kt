@@ -39,6 +39,8 @@ internal class Parts(
     /** Runs work that may be long away from the caller. */
     val background: (Runnable) -> Unit = { Thread(it, "argos-diagnostics").apply { isDaemon = true }.start() },
     val performance: PerformanceSource? = null,
+    /** When the client began to be made, on the monotonic clock. */
+    val began: Long = System.nanoTime(),
 )
 
 /**
@@ -141,6 +143,24 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     /** Nothing is read before this, in Unix milliseconds. */
     private var configurationDue = 0L
     private val readsConfiguration = configuration.remoteConfiguration && parts.transport != null
+    private val sendsDiagnostics = configuration.sendDiagnostics
+
+    /** Events handed to the queue, and requests that got no answer or an error. */
+    private var captured = 0
+    private var deliveryFailures = 0
+
+    /** What creating and starting the client took, in nanoseconds. */
+    private var initNanoseconds = System.nanoTime() - parts.began
+
+    /**
+     * When the server last answered a read of the configuration, and when the
+     * counters were last reported, in Unix milliseconds.
+     */
+    private var configurationSyncedAt: Long? = null
+    private var diagnosticsSentAt: Long? = null
+
+    /** What the queue had given up before this run, so that losses are of this run. */
+    private var lostAtStart = 0
 
     /** The open flows, kept with the queue. */
     private var flows = FlowState()
@@ -181,6 +201,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
      * change nothing, and a stopped client stays stopped.
      */
     public fun start() {
+        val began = System.nanoTime()
         lock.withLock {
             if (phase != Phase.NEW) return
             phase = Phase.STARTED
@@ -188,6 +209,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             if (transport != null) startDelivery(transport)
             loadConfiguration()
             beginSessions()
+            initNanoseconds += System.nanoTime() - began
         }
         if (capturesUncaught) UncaughtExceptions.observe(this)
         // Before the lifecycle, so that it knows the activity that starts.
@@ -324,6 +346,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         lock.withLock {
             inForeground = false
             endPeriod()
+            reportDiagnostics()
             if (!tracksLifecycle || sessions?.foreground != true) return
             leaveBreadcrumb(LIFECYCLE_BREADCRUMBS[1])
             drive(SessionInput.BACKGROUND)
@@ -412,12 +435,8 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                         details.type
                     }?.second
                     // After a failure, nothing newer is noted as read.
-                    attempt {
-                        queue.commit(
-                            listOfNotNull(event), SessionUpdate.Keep,
-                            mapOf(REPORTED_NOTE to diagnostic.timestamp.toString()),
-                        )
-                    } ?: return@background
+                    store(listOfNotNull(event), SessionUpdate.Keep, mapOf(REPORTED_NOTE to diagnostic.timestamp.toString()))
+                        ?: return@background
                 }
             } catch (_: Exception) {
                 lock.withLock { storageFailures++ }
@@ -507,7 +526,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             val changed = state != flows
             if (events.isNotEmpty() || result.state.session != current.session || changed) {
                 val notes = if (changed) mapOf(FLOWS_NOTE to String(Json.encode(state.toMap()), Charsets.UTF_8)) else emptyMap()
-                if (attempt { queue.commit(events, SessionUpdate.Save(result.state.session), notes) } != null) flows = state
+                if (store(events, SessionUpdate.Save(result.state.session), notes) != null) flows = state
             }
             remember(result.state.session?.id)
         } catch (_: Exception) {
@@ -518,7 +537,10 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     public fun status(): ArgosStatus = lock.withLock {
         val losses = LinkedHashMap(queue.losses)
         for ((code, count) in dropped) losses[code] = (losses[code] ?: 0) + count
-        ArgosStatus(currentState(), consent, queue.pending, losses, storageFailures, suspended, kept?.version ?: 0)
+        ArgosStatus(
+            currentState(), consent, queue.pending, losses, storageFailures, suspended, kept?.version ?: 0,
+            captured, deliveryFailures, initNanoseconds / 1_000_000.0,
+        )
     }
 
     // Capture
@@ -587,7 +609,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             val events = ended.measures(source.uptimeMilliseconds, source.processorMilliseconds, source).mapNotNull { measure ->
                 build(around, time, time) { fill(it, measure) }?.second
             }
-            if (events.isNotEmpty()) attempt { queue.commit(events, SessionUpdate.Keep) }
+            if (events.isNotEmpty()) store(events, SessionUpdate.Keep)
         } catch (_: Exception) {
             storageFailures++
         }
@@ -682,6 +704,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             when (response.status) {
                 200 -> {
                     configurationDue = time + CONFIGURATION_INTERVAL
+                    configurationSyncedAt = time
                     val document = RemoteConfiguration.read(response.body, kept?.version ?: 0) ?: return
                     // The same document again changes nothing.
                     if (document == kept) return
@@ -691,7 +714,10 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                     reconcile()
                 }
                 // A server with no document for this project, or no such route.
-                404 -> configurationDue = time + CONFIGURATION_INTERVAL
+                404 -> {
+                    configurationDue = time + CONFIGURATION_INTERVAL
+                    configurationSyncedAt = time
+                }
             }
         }
     }
@@ -799,7 +825,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
     internal fun record(call: SpanCall, epoch: Int): UUID? {
         val admitted = lock.withLock {
             if (!call.recording || !collecting || epoch != consentEpoch || !allows("traces")) return@withLock null
-            if (!call.sampled) dropped["sampled_out"] = (dropped["sampled_out"] ?: 0) + 1
+            if (!call.sampled) dropped[SAMPLED_OUT] = (dropped[SAMPLED_OUT] ?: 0) + 1
             call.sampled
         }
         if (admitted != true) return null
@@ -866,7 +892,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                 update = SessionUpdate.Save(next.session)
             }
             val note = String(Json.encode(result.state.toMap()), Charsets.UTF_8)
-            val held = attempt { queue.commit(built.map { it.second }, update, mapOf(FLOWS_NOTE to note)) } ?: return null
+            val held = store(built.map { it.second }, update, mapOf(FLOWS_NOTE to note)) ?: return null
             // The state is written whether or not every event could be held.
             flows = result.state
             if (held) built.first().first else null
@@ -942,13 +968,63 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                         sessions = next
                         update = SessionUpdate.Save(next.session)
                     }
-                    id.takeIf { attempt { queue.commit(listOf(pending), update) } == true }
+                    id.takeIf { store(listOf(pending), update) == true }
                 }
             }
         } catch (_: Exception) {
             return null
         }
     }
+
+    /** Queues events and counts them. The lock is held. */
+    private fun store(events: List<PendingEvent>, session: SessionUpdate, notes: Map<String, String> = emptyMap()): Boolean? {
+        val held = attempt { queue.commit(events, session, notes) }
+        if (held != null) captured += events.size
+        return held
+    }
+
+    /**
+     * Queues one `sdk.diagnostic` event for each counter, at most once an hour.
+     * They belong to no session and are not themselves counted. The lock is held.
+     */
+    private fun reportDiagnostics() {
+        if (!sendsDiagnostics || !collecting || !ready()) return
+        try {
+            val time = now()
+            // Once an hour for the install, not for the process: the time is kept with the queue.
+            if (diagnosticsSentAt == null) diagnosticsSentAt = attempt { queue.note(DIAGNOSTICS_NOTE) ?: "" }?.toLongOrNull()
+            val sent = diagnosticsSentAt
+            if (sent != null && time >= sent && time - sent < DIAGNOSTICS_INTERVAL) return
+            val lost = Math.max(0, lostIn(queue.losses) - lostAtStart) + lostIn(dropped)
+            val counters = ArrayList<Pair<String, Double>>()
+            counters.add("events.captured" to captured.toDouble())
+            counters.add("events.lost" to lost.toDouble())
+            counters.add("queue.pending" to queue.pending.toDouble())
+            counters.add("storage.failures" to storageFailures.toDouble())
+            counters.add("delivery.failures" to deliveryFailures.toDouble())
+            counters.add("init.ms" to Math.rint(initNanoseconds / 10_000.0) / 100)
+            if (readsConfiguration) {
+                counters.add("config.version" to (kept?.version ?: 0).toDouble())
+                configurationSyncedAt?.let { counters.add("config.sync_age_s" to (Math.max(0L, time - it) / 1000).toDouble()) }
+            }
+            val alone = Surroundings(consentEpoch, null, emptyList(), emptyMap(), null)
+            val events = counters.mapNotNull { (name, value) ->
+                build(alone, time, time) { fields ->
+                    fields["payload"] = mapOf("name" to name, "value" to value)
+                    "sdk.diagnostic"
+                }?.second
+            }
+            // The time is written with the events, so that a failed write does not hold back the next try.
+            if (events.isNotEmpty() && attempt { queue.commit(events, SessionUpdate.Keep, mapOf(DIAGNOSTICS_NOTE to time.toString())) } != null) {
+                diagnosticsSentAt = time
+            }
+        } catch (_: Exception) {
+            storageFailures++
+        }
+    }
+
+    /** What was given up, apart from what was chosen not to be kept. */
+    private fun lostIn(losses: Map<String, Int>): Int = losses.filter { it.key != SAMPLED_OUT }.values.sum()
 
     /** The lock is held. */
     private fun surroundings(): Surroundings {
@@ -1004,6 +1080,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             queue.open()
             // Retention also applies to what is never sent.
             queue.expire(now() - Delivery.RETENTION_MILLISECONDS)
+            lostAtStart = lostIn(queue.losses)
         } catch (_: Exception) {
             storageFailures++
             try {
@@ -1162,6 +1239,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             }
         }
         if (attempt { queue.apply(changes) } == null) return null
+        if (response == null || response.status == 429 || response.status in 500..599) deliveryFailures++
         // An unreachable or overloaded server gets no further request now, and
         // after 429 or 503 none before the retry it asked for.
         val status = response?.status ?: return null
@@ -1197,9 +1275,12 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         private val HANG_THRESHOLDS = 250L..600_000L
         private const val HANG_PATIENCE = 1000L
         private const val NETWORK_LOSS = "rate_limited"
+        private const val SAMPLED_OUT = "sampled_out"
+        private const val DIAGNOSTICS_NOTE = "diagnostics_sent"
         private const val FLOWS_NOTE = "flows"
         private const val CONFIGURATION_NOTE = "remote_config"
         private const val CONFIGURATION_INTERVAL = 6 * 3600 * 1000L
+        private const val DIAGNOSTICS_INTERVAL = 3600 * 1000L
         private const val CONFIGURATION_RETRY = 15 * 60 * 1000L
         private const val YEAR_MILLISECONDS = 366L * 24 * 3600 * 1000
 
@@ -1220,6 +1301,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             allow("sdk.name", SDK_NAME)
             allow("sdk.version", SDK_VERSION)
             allow("payload.category", DEFAULT_CATEGORY)
+            if (configuration.sendDiagnostics) ArgosDiagnostic.NAMES.forEach { allow("payload.name", it) }
             SessionMachine.endReasons.forEach { allow("payload.end_reason", it) }
             if (configuration.trackLifecycle) LIFECYCLE_BREADCRUMBS.forEach { allow("breadcrumbs[].name", it) }
             if (configuration.deviceContext) DeviceContext.fields.forEach { allow("device", it) }
@@ -1256,6 +1338,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
         }
 
         private fun androidParts(context: Context, configuration: ArgosConfiguration): Parts {
+            val began = System.nanoTime()
             // Checked first, so that a refused configuration claims no queue.
             vocabulary(configuration)
             val lifecycle = (context.applicationContext as? Application)?.let { host ->
@@ -1276,7 +1359,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
             val destination = configuration.destination?.let(::Destination)
                 ?: return Parts(
                     MemoryEventQueue(), lifecycle = lifecycle, diagnostics = diagnostics, watchdog = watchdog,
-                    performance = performance,
+                    performance = performance, began = began,
                 )
             // Files that Android does not restore onto another device.
             val root = context.applicationContext.noBackupFilesDir
@@ -1290,6 +1373,7 @@ public class ArgosClient internal constructor(configuration: ArgosConfiguration,
                 diagnostics = diagnostics,
                 watchdog = watchdog,
                 performance = performance,
+                began = began,
             )
         }
 

@@ -13,8 +13,18 @@ final class Lab: Sendable {
 
     let client: ArgosClient?
     let problem: String?
+    /// What creating and starting the client took, or nil without one.
+    let initMilliseconds: Double?
 
     init(environment: [String: String]) {
+        let began = DispatchTime.now().uptimeNanoseconds
+        // Measured against a build without the SDK: no client is made.
+        guard environment["ARGOS_SDK"] != "off" else {
+            client = nil
+            problem = nil
+            initMilliseconds = nil
+            return
+        }
         var destination: ArgosDestination?
         if let endpoint = environment["ARGOS_ENDPOINT"].flatMap(URL.init(string:)), let key = environment["ARGOS_KEY"] {
             let authority = environment["ARGOS_CA"].flatMap { $0.isEmpty ? nil : Data(base64Encoded: $0) }
@@ -56,15 +66,18 @@ final class Lab: Sendable {
             captureTraces: environment["ARGOS_TRACES"] == "true",
             traceSampleRate: environment["ARGOS_TRACE_RATE"].flatMap(Double.init) ?? 1,
             captureFlows: environment["ARGOS_FLOWS"] == "true",
-            remoteConfiguration: environment["ARGOS_REMOTE"] == "true")
+            remoteConfiguration: environment["ARGOS_REMOTE"] == "true",
+            sendDiagnostics: environment["ARGOS_SELF_DIAGNOSTICS"] == "true")
         do {
             let client = try ArgosClient(configuration: configuration)
             client.start()
             self.client = client
             problem = nil
+            initMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - began) / 1_000_000
         } catch {
             client = nil
             problem = String(describing: error)
+            initMilliseconds = nil
         }
     }
 
@@ -128,7 +141,8 @@ final class Lab: Sendable {
         let fields: [String: Any] = [
             "state": status.state.rawValue, "consent": status.consent, "pending": status.pending,
             "losses": status.losses, "storageFailures": status.storageFailures, "suspended": status.suspended,
-            "configurationVersion": status.configurationVersion
+            "configurationVersion": status.configurationVersion, "captured": status.captured,
+            "deliveryFailures": status.deliveryFailures
         ]
         let data = (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
         return String(decoding: data, as: UTF8.self)
@@ -140,6 +154,7 @@ final class Lab: Sendable {
 /// `performance`, `flow`, `crash` and `trap`.
 enum Scenario {
     static func run(_ name: String, in lab: Lab, environment: [String: String]) async {
+        let reached = Date()
         // What the server says comes before what the scenario does.
         if environment["ARGOS_REMOTE"] == "true" { await lab.client?.refreshConfiguration() }
         let count = environment["ARGOS_COUNT"].flatMap(Int.init) ?? 1
@@ -208,6 +223,15 @@ enum Scenario {
         case "block":
             await lab.block(milliseconds: environment["ARGOS_BLOCK"].flatMap(Double.init) ?? 7000)
             await lab.client?.flush()
+        // The cost of the SDK in this process, printed as one line.
+        case "bench":
+            print("ARGOS_BENCH " + (await Bench.run(lab, reachedAt: reached, environment: environment)))
+            fflush(stdout)
+            exit(0)
+        // A burst of events at once, delivered when `ARGOS_WAIT` says so.
+        case "burst":
+            for _ in 0..<count { lab.log() }
+            if environment["ARGOS_DELIVER"] != "false" { await lab.client?.flush() }
         case "crash":
             lab.raise()
             return

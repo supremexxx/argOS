@@ -98,6 +98,7 @@ internal object PrivacyFilter {
             ),
         ),
         "custom" to Rule.Fields(listOf("name" to Rule.Label)),
+        "sdk" to Rule.Fields(listOf("name" to Rule.Label, "value" to Rule.Checked)),
         "performance" to Rule.Fields(
             listOf(
                 "metric" to Rule.Label, "value" to Rule.Checked, "unit" to Rule.Label, "method" to Rule.Label,

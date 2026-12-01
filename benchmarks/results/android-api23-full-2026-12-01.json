@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "platform": "android",
+  "date": "2026-12-01",
+  "commit": "7d9c08f+changes",
+  "profile": "full",
+  "runs": 100,
+  "idleRuns": 3,
+  "idle": 60,
+  "events": 1000,
+  "device": {
+    "kind": "emulator",
+    "name": "Android SDK built for arm64",
+    "system": "Android 6.0 (API 23)",
+    "architecture": "arm64-v8a",
+    "build": "benchmark (not debuggable, not shrunk)",
+    "host": {
+      "model": "Mac16,12",
+      "cpu": "Apple M4",
+      "system": "macOS 27.2.1"
+    }
+  },
+  "summary": {
+    "off": {
+      "footprintStartBytes": {
+        "n": 100,
+        "min": 11637760,
+        "p50": 11904000,
+        "p95": 12078080,
+        "max": 12154880
+      },
+      "footprintLoadedPeakBytes": {
+        "n": 100,
+        "min": 11637760,
+        "p50": 11904000,
+        "p95": 12078080,
+        "max": 12154880
+      },
+      "footprintLoadedBytes": {
+        "n": 100,
+        "min": 11640832,
+        "p50": 11907072,
+        "p95": 12082176,
+        "max": 12153856
+      },
+      "idleCpuPercent": {
+        "n": 3,
+        "min": 0,
+        "p50": 0.0016666046056999129,
+        "p95": 0.0016666327093863168,
+        "max": 0.0016666327093863168
+      }
+    },
+    "on": {
+      "initMs": {
+        "n": 100,
+        "min": 4.48725,
+        "p50": 5.997666,
+        "p95": 7.557334,
+        "max": 8.92025
+      },
+      "footprintStartBytes": {
+        "n": 100,
+        "min": 17034240,
+        "p50": 17328128,
+        "p95": 17464320,
+        "max": 17624064
+      },
+      "footprintLoadedPeakBytes": {
+        "n": 100,
+        "min": 19320832,
+        "p50": 19742720,
+        "p95": 19960832,
+        "max": 20066304
+      },
+      "footprintLoadedBytes": {
+        "n": 100,
+        "min": 19274752,
+        "p50": 19632128,
+        "p95": 19803136,
+        "max": 19922944
+      },
+      "captureMicrosP50": {
+        "n": 100,
+        "min": 953.125,
+        "p50": 1351.625,
+        "p95": 1440.667,
+        "max": 1490.875
+      },
+      "captureMicrosP95": {
+        "n": 100,
+        "min": 1299.042,
+        "p50": 1919.75,
+        "p95": 2049.375,
+        "max": 2072.167
+      },
+      "idleCpuPercent": {
+        "n": 3,
+        "min": 0.034999431679811704,
+        "p50": 0.038331913570363904,
+        "p95": 0.04166635333916175,
+        "max": 0.04166635333916175
+      }
+    }
+  }
+}

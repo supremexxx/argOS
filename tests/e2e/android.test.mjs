@@ -102,13 +102,17 @@ deviceScenarios({
   },
   launch(settings) {
     const id = start(settings);
+    let stopped = false;
     const result = waitFor(() => {
+      if (stopped) return null;
       const line = log("-s", "ArgosTestLab:I").split("\n").find(text => text.includes("ARGOS_RESULT " + id));
       if (line) return JSON.parse(line.slice(line.indexOf("{")));
       assert.equal(crashed(), undefined, "the app crashed");
     }, "result");
     // A later launch starts a new process.
-    return { result, async finish() { kill(); }, async kill() { kill(); } };
+    const end = async () => { stopped = true; kill(); };
+    // `force-stop` ends the process at once, as a kill signal does.
+    return { result, finish: end, kill: end, abort: end };
   },
   async crash(settings) {
     start(settings);

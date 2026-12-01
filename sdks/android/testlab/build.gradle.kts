@@ -13,6 +13,15 @@ android {
         versionCode = 1
         versionName = "1.0"
     }
+    buildTypes {
+        // What the benchmarks measure: not debuggable, as a user's build is, and signed with the
+        // debug key so that it installs. Not shrunk, as shrinking needs a tool the checks do not use.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

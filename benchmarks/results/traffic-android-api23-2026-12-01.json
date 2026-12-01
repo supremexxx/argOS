@@ -1,0 +1,8 @@
+{
+  "platform": "android",
+  "engine": "sqlite3",
+  "events": 1000,
+  "requests": 10,
+  "wireBytes": 32272,
+  "rawBytes": 385250
+}

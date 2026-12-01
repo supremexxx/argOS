@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "date": "2026-12-01",
+  "commit": "7d9c08f+changes",
+  "swift": {
+    "what": "object code of the Swift library (segments __TEXT and __DATA), arm64, Release, for an iOS device, before the app's linker removes what it does not use",
+    "bytes": 536120,
+    "objectFileBytes": 1222184
+  },
+  "android": {
+    "what": "dex code of the Android library, unshrunk, minimum API 23; the app's own shrinking removes what it does not use",
+    "bytes": 351852,
+    "archiveBytes": 351142
+  }
+}

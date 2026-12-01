@@ -95,7 +95,22 @@ public data class ArgosConfiguration(
      * switch modules off and lower limits.
      */
     val remoteConfiguration: Boolean = false,
+    /**
+     * Reports counters about the SDK itself, as `sdk.diagnostic` events, when the
+     * application goes to the background and at most once an hour. List their
+     * names under `payload.name`; [ArgosDiagnostic.NAMES] has them all.
+     */
+    val sendDiagnostics: Boolean = false,
 )
+
+/** The counters sent when `sendDiagnostics` is on, as the `payload.name` of an `sdk.diagnostic` event. */
+public object ArgosDiagnostic {
+    @JvmField
+    public val NAMES: List<String> = listOf(
+        "events.captured", "events.lost", "queue.pending", "storage.failures", "delivery.failures", "init.ms",
+        "config.version", "config.sync_age_s",
+    )
+}
 
 /** The attribute names the protocol allows. */
 public enum class ArgosAttribute { PHASE, SOURCE, REASON }

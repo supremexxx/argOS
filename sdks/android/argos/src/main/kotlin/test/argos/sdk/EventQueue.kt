@@ -12,7 +12,7 @@ internal enum class Importance {
     companion object {
         fun of(eventType: String): Importance = when (eventType.substringBefore('.')) {
             "crash", "error" -> REPORT
-            "network", "performance", "trace" -> MEASURE
+            "network", "performance", "trace", "sdk" -> MEASURE
             else -> ORDINARY
         }
     }
